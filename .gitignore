@@ -12,6 +12,8 @@ __pycache__/
 # frontend
 web/node_modules/
 web/.next/
+/web/out/
+/web/.next_REBUILD_NOTE.txt
 web/tsconfig.tsbuildinfo
 web/next-env.d.ts
 *.local
@@ -44,6 +46,14 @@ Thumbs.db
 /artex.upgrade.json
 /server/webui/dist/
 /dist/
+
+# 本地验证记录、数据库备份与浏览器检查产物不属于公开源码。
+/AUDIT_VALIDATION.json
+/research/**/validation.json
+/research/**/browser-checks.json
+/research/**/scorer-smoke.json
+*.dump
+*.backup
 
 # JWT 签名密钥（运行时生成，存项目根，绝不提交）
 /jwt.key

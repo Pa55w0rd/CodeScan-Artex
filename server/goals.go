@@ -6,7 +6,7 @@ import (
 	"log"
 	"sort"
 	"strconv"
-	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -20,48 +20,28 @@ type goalSpec struct {
 // launchTask runs the shared post-creation sequence for a task created via ANY
 // path (HTTP createTask 或 orchestration spawn_task),避免两处复制粘贴:
 //  1. seed 根资产,喂给事件驱动 loop;
-//  2. 可选种子意图,worker 免等首轮 planner 直接开跑;
-//  3. 后台异步做目标分解(发「第 0 轮目标拆解」round + LLM 分解步骤 + 逐条 goal,页面可见),
-//     分解完再 engine.Run —— 引擎在 goal 节点就绪后才启动,避免 planner 抢在 goal 之前跑的竞态。
+//  2. 可选种子意图，先入队，等目标拆解及威胁建模前置检查通过后执行；
+//  3. 启动引擎，由同一 planner loop 串行拆解、持久化回执与重试，再开始正式规划。
 //
 // 异步(goroutine)所以调用方立即返回,两条路径行为一致:秒建任务、后台拆目标。
 func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
+	mode := s.resumeAdmissionMode(t)
 	s.seed(t, seedText)
 	if seedFirstIntent {
 		s.seedFirstIntent(t)
 	}
 	s.engine.decInflight(t.ID)
-	if _, err := s.admitTask(t, "bootstrap"); err != nil {
+	if _, err := s.admitTask(t, mode); err != nil {
 		log.Printf("[concurrency] task %s 启动失败: %v", t.ID, err)
 	}
 }
 
 func (s *Server) startTaskEngine(t *Task) {
-	ctx := s.engine.execContextFor(s.ctx, t.ID)
-	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
-		return
-	}
-	s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
-		Summary: "第 0 轮目标拆解"})
-	goals := s.createGoals(ctx, t, func(r db.Activity) {
-		s.engine.emitActivity(t, r)
-	})
-	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
-		return
-	}
-	for _, g := range goals {
-		summary := g.Text
-		if g.VulnClass != "" {
-			summary = fmt.Sprintf("[%s] %s", g.VulnClass, g.Text)
-		}
-		s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: summary})
-	}
-	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
-		return
-	}
+	// The serialized planner loop owns decomposition and all its retries. Starting
+	// a second bootstrap goroutine on resume must never duplicate its submissions.
 	s.engine.Run(s.ctx, t)
 }
 
@@ -70,7 +50,7 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 		return false
 	}
 	lifecycle := t.lifecycleSnapshot()
-	if lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
+	if lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) || (lifecycle.Status == "created" && !s.engine.Started(t.ID)) {
 		return false
 	}
 	// Deletion temporarily pauses the Engine but has not committed yet. Preserve
@@ -151,7 +131,11 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued
 	// status: a concurrent terminal transition must win instead of being silently
 	// reported as a successful follow-up admission.
 	if !wasTerminal && !wasPaused && !wasQueued && s.engine.Started(t.ID) && (!enabled || ready) {
-		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
+		status := lifecycle.Status
+		if status == "created" {
+			status = "running"
+		}
+		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, false, "resume", false); err != nil {
 			return false, err
 		}
 		s.startAdmittedTask(t, "resume")
@@ -182,7 +166,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued
 	}
 
 	status := lifecycle.Status
-	if wasTerminal {
+	if wasTerminal || status == "created" {
 		status = "running"
 	}
 	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued); err != nil {
@@ -261,7 +245,7 @@ func (s *Server) reconcileConcurrency() {
 	if enabled {
 		for _, task := range s.m.List() {
 			lifecycle := task.lifecycleSnapshot()
-			if lifecycle.Queued || lifecycle.Paused || s.engine.IsPaused(task.ID) || s.engine.IsDeleting(task.ID) ||
+			if lifecycle.Queued || lifecycle.Paused || (lifecycle.Status == "created" && !s.engine.Started(task.ID)) || s.engine.IsPaused(task.ID) || s.engine.IsDeleting(task.ID) ||
 				isTerminalStatus(lifecycle.Status) || s.engine.ReadyFor(task) || s.engine.ActiveLLMCalls(task.ID) > 0 {
 				continue
 			}
@@ -336,7 +320,11 @@ func (s *Server) reconcileConcurrency() {
 		if !s.engine.beginTaskOperation(task.ID) {
 			continue
 		}
-		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false); err != nil {
+		status := lifecycle.Status
+		if status == "created" {
+			status = "running"
+		}
+		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, status, false, mode, false); err != nil {
 			s.engine.decInflight(task.ID)
 			continue
 		}
@@ -361,49 +349,79 @@ func (s *Server) reviveTask(t *Task) {
 	}
 }
 
-// createGoals materializes the goal node(s) under the task root (rel objective).
-// Decomposition is done ENTIRELY by the LLM (the project requires an LLM). There is
-// no rule-based fallback splitter — it only ever produced garbage (shredded URLs,
-// meaningless 2-way splits). If the LLM yields nothing (an error), the raw task goal
-// is used verbatim as a single goal so the task still has something to judge against.
-// Returns the seeded specs so callers can emit activity records for them.
-// emit, when non-nil, is forwarded to DecomposeGoals so LLM steps are visible in the UI.
+// createGoals performs one attempt, preserving an explicit host receipt on failure.
+// Retaining the original requirement never counts as successful decomposition.
 func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity)) []goalSpec {
 	if t == nil {
 		return nil
 	}
-	// Use the SAME LLM the task runs on (its pinned profile, else the active profile),
-	// NOT agent.FromEnv() — the LLM is configured via the UI (DB profile), not env vars,
-	// so FromEnv returned empty and every task silently fell back to the crude rule
-	// splitter (which shredded URLs / made meaningless 2-way splits).
-	var specs []goalSpec
-	var as *db.AssetStore
-	if s.m != nil {
-		as = s.m.Assets()
-	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	status, err := s.m.pg.BeginGoalDecomposition(ctx, taskID)
+	if err != nil {
+		log.Printf("[goals] task %s 开始拆解失败: %v", t.ID, err)
+		return nil
+	}
+	summary := "第 0 轮目标拆解"
+	if status.Attempts > 1 {
+		summary = fmt.Sprintf("目标拆解重试 · 第 %d 次尝试", status.Attempts)
+	}
+	if emit != nil {
+		emit(db.Activity{Worker: "planner", Kind: "round", Summary: summary})
+	}
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
-	decomposed := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
+	result := agent.DecomposeGoalsAttempt(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, s.m.Assets(), t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
 	s.engine.EndLLMCall(t.ID)
-	for _, g := range decomposed {
-		if strings.TrimSpace(g.Text) != "" {
-			specs = append(specs, goalSpec{Text: g.Text, VulnClass: g.VulnClass})
+	failure := ""
+	if result.Err != nil || len(result.Goals) == 0 {
+		failure = "模型未提交有效目标，本次拆解未完成"
+		if result.Err != nil {
+			failure = "模型或 API 调用失败，本次拆解未完成"
+		}
+		if ctx.Err() != nil {
+			failure = "目标拆解被中断，恢复任务后继续重试"
 		}
 	}
-	if len(specs) == 0 {
-		// No decomposed goals (LLM error / no provider): use the raw task goal verbatim
-		// as a single goal so the task still has something to judge against. This is the
-		// only path that writes here — decomposed goals are already persisted by the tool.
-		if g := strings.TrimSpace(t.Goal); g != "" {
-			log.Printf("[goals] task %s: LLM 目标拆解无产出，回退为「原始目标作为单目标」", t.ID)
-			origin, _ := t.Store.OriginFactID()
-			id, _ := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
-			if origin > 0 && id > 0 {
-				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
-			}
-			specs = []goalSpec{{Text: g}}
+	// A pause cancels the execution context, but its receipt still needs to be
+	// committed. Deletion is excluded by the surrounding task-operation barrier.
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	status, err = s.m.pg.FinishGoalDecomposition(persistCtx, taskID, status.Attempts, result.Goals, failure, time.Now().Add(goalRetryBackoff(status.Attempts)))
+	if err != nil {
+		log.Printf("[goals] task %s 保存拆解回执失败: %v", t.ID, err)
+		if emit != nil {
+			emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "目标拆解回执保存失败，暂停后续规划，等待重试"})
 		}
+		return nil
+	}
+	if emit != nil {
+		text := fmt.Sprintf("目标拆解已完成：保存 %d 个可核验目标；继续威胁建模与审计规划", len(status.GoalIDs))
+		if !status.Ready() {
+			text = fmt.Sprintf("目标拆解待重试：%s；原始要求已保留，尚未视为拆解成功。%s 后自动重试，期间暂停后续规划与审计派发", status.LastError, goalRetryBackoff(status.Attempts))
+		}
+		emit(db.Activity{Worker: "planner", Kind: "text", IsError: !status.Ready(), Summary: text})
+	}
+	var specs []goalSpec
+	for _, g := range result.Goals {
+		specs = append(specs, goalSpec{Text: g.Text, VulnClass: g.VulnClass})
 	}
 	return specs
+}
+
+func goalRetryBackoff(attempt int) time.Duration {
+	return min(30*time.Second*time.Duration(1<<min(max(attempt-1, 0), 4)), 5*time.Minute)
+}
+
+func (s *Server) ensureTaskGoals(ctx context.Context, t *Task) (bool, error) {
+	id, _ := strconv.ParseInt(t.ID, 10, 64)
+	status, err := s.m.pg.EnsureGoalDecomposition(ctx, id)
+	if err != nil || status.Ready() {
+		return status.Ready(), err
+	}
+	if status.State != "running" && time.Now().Before(status.NextRetryAt) {
+		return false, nil
+	}
+	s.createGoals(ctx, t, func(r db.Activity) { s.engine.emitActivity(t, r) })
+	status, err = s.m.pg.GoalDecompositionStatus(ctx, id)
+	return status.Ready(), err
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/audit"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/harness"
@@ -148,9 +150,13 @@ type Engine struct {
 	// (for example an exhausted failover chain) — there is no global-pair fallback.
 	resolve              func(t *Task) (*agent.Planner, *agent.Worker)
 	resolveAuthoritative bool
+	resolvePhase         func(t *Task, role string) *agent.Planner
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
+	// Decomposition is a persistent preflight, retried by this task's serialized
+	// planner loop before any ordinary planning or worker dispatch.
+	prepareGoals func(context.Context, *Task) (bool, error)
 }
 
 type taskRuntime struct {
@@ -715,6 +721,8 @@ func (e *Engine) SetAuthoritativeAgentResolver(fn func(t *Task) (*agent.Planner,
 	e.resolveAuthoritative = true
 }
 
+func (e *Engine) SetPhaseAgentResolver(fn func(*Task, string) *agent.Planner) { e.resolvePhase = fn }
+
 // snapshotFor returns the planner/worker a task should run on, from the task-router
 // resolver. nil,nil means the task is deliberately unavailable (e.g. an exhausted
 // failover chain); there is no global-pair fallback.
@@ -746,7 +754,40 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	// Admission/shutdown can race an already-cancelled queued launch. There is
+	// no executable task runtime until its manager and database are available.
+	if ctx.Err() != nil || e.m == nil || e.m.pg == nil || t == nil {
+		return
+	}
+	// A view switch or server reload is not execution admission. Admission marks
+	// running persistently, so unlimited tasks also survive reload accurately.
+	if t.lifecycleSnapshot().Status == "created" && !e.Started(t.ID) {
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	goalsReady := true
+	if e.prepareGoals != nil {
+		goals, err := e.m.pg.EnsureGoalDecomposition(ctx, taskID)
+		if err != nil {
+			log.Printf("[goals] task %s 初始化拆解状态失败: %v", t.ID, err)
+			return
+		}
+		goalsReady = goals.Ready()
+	}
+	codeMap, err := e.m.pg.EnsureCodeUnderstanding(ctx, taskID, filepath.Join(e.m.dir, "tasks", t.ID, "source"))
+	if err != nil {
+		log.Printf("[code-understanding] task %s 初始化失败: %v", t.ID, err)
+		return
+	}
+	modeling, err := e.m.pg.EnsureThreatModeling(ctx, taskID, filepath.Join(e.m.dir, "tasks", t.ID, "source"))
+	if err != nil {
+		log.Printf("[threat-modeling] task %s 初始化前置阶段失败: %v", t.ID, err)
+		return
+	}
 	workers := e.m.Workers()
+	if t.TaskMode == audit.ModeThreatModel {
+		workers = 0
+	}
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -759,6 +800,16 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 	rt := e.registerTaskRoutines(ctx, t.ID, 1+workers)
 	e.deleteMu.RUnlock()
+	if codeMap.Required && codeMap.State != "ready" {
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: "已进入代码理解前置阶段：CodeAnalyst 建立共享地图并复核入口；现有材料保留，新审计意图等待放行"})
+	}
+	if modeling.Required && modeling.State != "ready" {
+		message := "已进入威胁建模前置阶段：代码地图就绪后由 ThreatModeler 建立模型，审计意图暂时保留排队"
+		if t.TaskMode == audit.ModeThreatModel {
+			message = "已开始独立威胁建模：CodeAnalyst 建立代码地图后，由 ThreatModeler 分批保存模型，交付检查通过后结束；不启动审计Worker"
+		}
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: message})
+	}
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	for i := 0; i < workers; i++ {
@@ -771,7 +822,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	// 首轮 planner,worker 直接领种子意图开跑,跑完由 NotifyDone/心跳唤醒 planner。
 	// ⚠️ 不能用 Frontier(只数 open):worker 领取(open→running)与本检查存在竞态,会误 kick。
 	// 重启自动恢复时也可能只剩 running 意图,同样应跳过。
-	if has, _ := t.Store.HasActiveIntent(); !has {
+	if has, _ := t.Store.HasActiveIntent(); !has || !goalsReady || (codeMap.Required && codeMap.State != "ready") || (modeling.Required && modeling.State != "ready") {
 		t.Notify() // kick the first planning round (acted on once LLM is ready)
 	}
 }
@@ -838,11 +889,64 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if e.isSettling(t.ID) {
 			return
 		}
+		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
+		if !e.beginTaskOperation(t.ID) {
+			return
+		}
+		defer e.decInflight(t.ID)
+		ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false)
+		if ectx.Err() != nil || e.IsDeleting(t.ID) {
+			return
+		}
+		if e.prepareGoals != nil {
+			ready, err := e.prepareGoals(ectx, t)
+			if err != nil {
+				log.Printf("[goals] task %s 核对拆解状态失败: %v", t.ID, err)
+			}
+			if err != nil || !ready || ectx.Err() != nil {
+				return
+			}
+		}
+		codeMap, err := e.m.pg.EnsureCodeUnderstanding(ectx, taskIDInt, filepath.Join(e.m.dir, "tasks", t.ID, "source"))
+		if err != nil {
+			log.Printf("[code-understanding] task %s 状态核对失败: %v", t.ID, err)
+			return
+		}
+		modeling, err := e.m.pg.EnsureThreatModeling(ctx, taskIDInt, filepath.Join(e.m.dir, "tasks", t.ID, "source"))
+		if err != nil {
+			log.Printf("[threat-modeling] task %s 状态核对失败: %v", t.ID, err)
+			return
+		}
+		phaseRole := foundationRole(codeMap, modeling)
+		if e.resolvePhase != nil && phaseRole != "planner" {
+			planner = e.resolvePhase(t, phaseRole)
+			if planner == nil {
+				return
+			}
+		}
+		if t.TaskMode == audit.ModeThreatModel && modeling.State == "ready" && (!codeMap.Required || codeMap.State == "ready") {
+			open, goalErr := t.Store.HasOpenGoal()
+			active, intentErr := t.Store.HasActiveIntent()
+			if goalErr == nil && intentErr == nil && !open && !active {
+				gate, gateErr := t.Store.AuditDelivery(ctx, taskIDInt, filepath.Join(e.m.dir, "tasks", t.ID, "source"))
+				if gateErr != nil || !gate.Ready {
+					log.Printf("[threat-modeling] task %s 交付检查未通过: %v", t.ID, gateErr)
+					return
+				}
+				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
+					log.Printf("[threat-modeling] task %s 完成状态保存失败: %v", t.ID, err)
+				} else if won {
+					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: "独立威胁建模已完成：模型、源码依据与未知项核验计划通过交付检查；本任务不继续执行代码审计"})
+					e.cancelExec(t.ID, agent.AbortGoalMet)
+				}
+				return
+			}
+		}
 		// goalless（人工直投）分支：任务已无 open 目标时 planner 不跑——跑了会重判
 		// met→cancelExec 杀掉用户经主 agent 直投的意图。是否结束改由 frontier 决定：
 		// 还有 open/running 意图 → 保持 running、静默等待；意图已全部跑干 → 落 done。
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
-		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
+		if open, err := t.Store.HasOpenGoal(); err == nil && !open && !modeling.Required && phaseRole == "planner" {
 			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
@@ -856,32 +960,49 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 			return // goalless 分支永不进入 planner.Plan
 		}
-		if !e.beginTaskOperation(t.ID) {
-			return
-		}
-		defer e.decInflight(t.ID)
 		e.stampFirstRun(t) // 首次真正规划 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 		e.touch(t.ID)
 		emit := func(r db.Activity) { e.emitActivity(t, r) }
-		ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; 带任务 deadline
 		if ectx.Err() != nil || e.IsDeleting(t.ID) {
 			return
 		}
 		log.Printf("[planner] task %s 规划中…(%s 触发)", t.ID, src)
 		// round marker: each Plan() is one planner round; emit a boundary so the
 		// UI can separate rounds in the transcript (kind='round').
-		e.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
-			Summary: fmt.Sprintf("第 %d 轮规划", e.nextPlannerRound(t.ID))})
+		roundSummary := fmt.Sprintf("第 %d 轮规划", e.nextPlannerRound(t.ID))
+		if phaseRole == "codeanalyst" {
+			roundSummary += " · 代码理解"
+		} else if modeling.Required && modeling.State != "ready" {
+			roundSummary += " · 威胁建模"
+		}
+		e.emitActivity(t, db.Activity{Worker: phaseRole, Kind: "round", Summary: roundSummary})
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
-		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
+		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit, t.Notify)
 		e.EndLLMCall(t.ID)
 		switch {
+		case errors.Is(err, db.ErrTaskBudgetExceeded):
+			e.stopBudgetExhausted(ectx, t)
+		case errors.Is(err, agent.ErrPlannerNoProgress) && ectx.Err() == nil:
+			// Recheck before failing: a human or another producer may have supplied
+			// real work since the planner's final validation.
+			if state, checkErr := t.Store.PlannerProgress(ectx); checkErr == nil && state.OpenGoals > 0 && (state.ActiveIntents == 0 || phaseRole != "planner") {
+				if won, saveErr := e.m.SetTaskStatusGuarded(t.ID, "failed"); saveErr != nil {
+					log.Printf("[planner] task %s 规划受阻状态保存失败: %v", t.ID, saveErr)
+				} else if won {
+					e.emitActivity(t, db.Activity{Worker: phaseRole, Kind: "text", IsError: true,
+						Summary: "规划未推进：立即纠偏仍未产生实际动作，任务已标记失败；修正后可重新启动",
+						Detail:  err.Error()})
+					e.cancelExec(t.ID, agent.AbortPlannerNoProgress)
+				}
+			}
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s 规划出错: %v", t.ID, err)
+			if errors.Is(err, agent.ErrPlannerModelError) {
+				e.stopUnavailablePlanner(ectx, t, phaseRole)
+			}
 		case met:
 			log.Printf("[planner] task %s 判定目标达成: %s", t.ID, reason)
 			// 所有目标达成 → 持久化任务状态为 done（前端 DTO 会优先展示该终态）。
@@ -909,7 +1030,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			runRound("heartbeat")
 		}
 		// 每次唤醒(边沿或心跳)后重臂心跳:任意规划触发都重算这段静置计时。
-		resetPlannerTimer(heartbeat, interval)
+		delay := interval
+		if e.prepareGoals != nil && !e.IsPaused(t.ID) && !e.isSettling(t.ID) && !isTerminalStatus(t.lifecycleSnapshot().Status) && e.ReadyFor(t) {
+			id, _ := strconv.ParseInt(t.ID, 10, 64)
+			if goals, err := e.m.pg.GoalDecompositionStatus(ctx, id); err == nil && !goals.Ready() {
+				delay = min(delay, max(time.Until(goals.NextRetryAt), time.Second))
+			}
+		}
+		resetPlannerTimer(heartbeat, delay)
 	}
 }
 
@@ -980,6 +1108,10 @@ func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker
 // must already hold one task-operation admission for the whole sequence so a delete
 // cannot observe quiescence between the LLM return and the final DB writes.
 func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, requestID, message string) bool {
+	if err := e.requireModeling(ctx, t); err != nil {
+		_ = transitionIntentState(t.Store, intent.ID, "running", "open")
+		return false
+	}
 	hasChatMessage := message != ""
 	e.stampFirstRun(t) // 首次真正执行 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 	e.touch(t.ID)
@@ -1134,6 +1266,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// 试过但没真正做完、需换角度，而非当成已覆盖永久跳过）；出错→blocked；正常→done。
 	state := "done"
 	switch {
+	case errors.Is(err, db.ErrTaskBudgetExceeded):
+		state = "exhausted"
 	case err != nil:
 		state = "blocked"
 	case reason == harness.ReasonMaxTurns:
@@ -1151,6 +1285,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 	}
 	log.Printf("[worker %s] task %s 意图 #%d 结束: %s (写回 %s)", name, t.ID, intent.ID, state, wrote)
+	if errors.Is(err, db.ErrTaskBudgetExceeded) {
+		e.stopBudgetExhausted(ectx, t)
+	}
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
 	return true
@@ -1169,6 +1306,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 // task pause/delete/shutdown still stops it). Returns an error if the run could not
 // be started; the intent is left untouched in that case.
 func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64, requestID, message, agentMessage string) error {
+	if err := e.requireModeling(ctx, t); err != nil {
+		return err
+	}
 	if !e.beginTaskOperation(t.ID) {
 		return fmt.Errorf("task is being deleted")
 	}
@@ -1218,7 +1358,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "task_deleted", "shutdown", "planner_model_unavailable", "task_budget_exhausted":
 		return true
 	default:
 		return false
@@ -1236,10 +1376,45 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 
 func (e *Engine) claimNext(t *Task, name string) *db.Node {
 	fr, _ := t.Store.Frontier(20)
+	if len(fr) == 0 {
+		return nil
+	}
+	if err := e.requireModeling(context.Background(), t); err != nil {
+		return nil
+	}
 	for _, in := range fr {
 		if ok, _ := t.Store.ClaimIntent(in.ID, name); ok {
 			return in
 		}
+	}
+	return nil
+}
+
+func (e *Engine) requireModeling(ctx context.Context, t *Task) error {
+	if t.TaskMode == audit.ModeThreatModel {
+		return fmt.Errorf("该任务仅交付威胁模型，不派发代码审计意图；请新建代码审计任务")
+	}
+	id, _ := strconv.ParseInt(t.ID, 10, 64)
+	goals, err := e.m.pg.GoalDecompositionStatus(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !goals.Ready() {
+		return fmt.Errorf("目标拆解尚未完成（%s），请等待自动重试后再执行审计意图", goals.State)
+	}
+	codeMap, err := t.Store.CodeUnderstandingStatus(ctx, id, filepath.Join(e.m.dir, "tasks", t.ID, "source"))
+	if err != nil {
+		return err
+	}
+	if codeMap.Required && codeMap.State != "ready" {
+		return fmt.Errorf("代码理解前置阶段尚未通过（%s），等待 CodeAnalyst 补齐共享地图", codeMap.State)
+	}
+	status, err := t.Store.ThreatModelingStatus(ctx, id, filepath.Join(e.m.dir, "tasks", t.ID, "source"))
+	if err != nil {
+		return err
+	}
+	if status.Required && status.State != "ready" {
+		return fmt.Errorf("威胁建模前置阶段尚未通过（%s），请先由规划者补齐模型，审计意图保留排队", status.State)
 	}
 	return nil
 }

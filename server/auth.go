@@ -21,6 +21,7 @@ import (
 
 const (
 	jwtKeyFilename = "jwt.key"
+	authCookieName = "codescan_token"
 	// authPassKey / authUserKey 是旧版「单账号（ARTEX）+ 单一密码」的遗留设置项。
 	// 现在只用于首次启动时把这些凭据迁移成第一个管理员账号（见 migrateLegacyAdmin）。
 	authPassKey = "auth.password_hash"
@@ -150,15 +151,24 @@ func parseJWT(tokenStr string, key []byte) (*authClaims, error) {
 }
 
 // extractToken reads the JWT from Authorization: Bearer header,
-// artex_token cookie, or ?token= query param (for SSE connections).
+// ?token= query param (for SSE), or a cookie. Explicit credentials precede
+// ambient cookies: browsers share cookies across ports, so another local Artex
+// instance can leave an unrelated legacy cookie on the same hostname.
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
+	if tok := r.URL.Query().Get("token"); tok != "" {
+		return tok
+	}
+	if c, err := r.Cookie(authCookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	// Legacy clients remain supported; the UI no longer writes this shared name.
 	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
 		return c.Value
 	}
-	return r.URL.Query().Get("token")
+	return ""
 }
 
 // authCtxKey carries the authenticated account through the request context.

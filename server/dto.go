@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/audit"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -67,6 +68,7 @@ type TaskDTO struct {
 	DepartmentName string `json:"department_name,omitempty"`
 	CreatedBy      *int64 `json:"created_by,omitempty"`
 	SourcePath     string `json:"source_path,omitempty"`
+	TaskMode       string `json:"task_mode"`
 	CanWrite       bool   `json:"can_write"` // 当前用户是否可写该任务（部门访客=false）
 }
 
@@ -145,6 +147,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		DepartmentName:     t.DepartmentName,
 		CreatedBy:          t.CreatedBy,
 		SourcePath:         t.SourcePath,
+		TaskMode:           t.TaskMode,
 	}
 }
 
@@ -314,6 +317,9 @@ func coverageAssetRefDTO(ref db.AssetRef) CoverageAssetRefDTO {
 // ---- Finding (frontend "Finding") ----
 
 type FindingDTO struct {
+	AuditRecords          []audit.Record             `json:"audit_records,omitempty"`
+	ThreatModelRecords    []audit.Record             `json:"threat_model_records,omitempty"`
+	AuditReviews          []json.RawMessage          `json:"audit_reviews,omitempty"`
 	TrafficCount          int                        `json:"traffic_count"`
 	EvidenceVersion       int64                      `json:"evidence_version"`
 	ReportEvidenceVersion int64                      `json:"report_evidence_version"`
@@ -482,6 +488,8 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 	}
 	d := FindingDTO{
 		ID:           i64s(f.ID),
+		AuditRecords: f.AuditRecords, ThreatModelRecords: f.ThreatModelRecords,
+		AuditReviews: f.AuditReviews,
 		FindingID:    i64s(f.ID),
 		TrafficCount: f.TrafficCount, EvidenceVersion: f.EvidenceVersion, ReportEvidenceVersion: f.ReportEvidenceVersion,
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,

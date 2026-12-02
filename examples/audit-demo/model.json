@@ -1,0 +1,191 @@
+{
+  "schema_version": "artex-audit/v1",
+  "scope": "仅本地路径穿越样例；不覆盖其他服务或生产环境",
+  "source_revision": "local-demo-v1",
+  "components": [
+    {
+      "id": "client",
+      "name": "外部调用者",
+      "kind": "external_entity"
+    },
+    {
+      "id": "app",
+      "name": "文件读取接口",
+      "kind": "process"
+    },
+    {
+      "id": "files",
+      "name": "本地测试文件",
+      "kind": "data_store"
+    }
+  ],
+  "boundaries": [
+    {
+      "id": "input",
+      "name": "外部输入进入文件系统",
+      "component_ids": [
+        "app",
+        "files"
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": "read",
+      "from": "client",
+      "to": "app",
+      "data": "name 参数",
+      "boundary_ids": [
+        "input"
+      ]
+    },
+    {
+      "id": "file",
+      "from": "app",
+      "to": "files",
+      "data": "读取指定文件",
+      "boundary_ids": [
+        "input"
+      ]
+    }
+  ],
+  "threats": [
+    {
+      "id": "T-path",
+      "stride": "I",
+      "scenario": "未检查规范化路径是否仍在公开目录，导致读取目录外测试canary",
+      "preconditions": [
+        "攻击者可控制name参数"
+      ],
+      "flow_ids": [
+        "read",
+        "file"
+      ],
+      "evidence_ids": [
+        "join"
+      ],
+      "mitigation": "规范化路径并检查其位于公开目录"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "join",
+      "path": "app.py",
+      "start_line": 11,
+      "end_line": 11,
+      "snippet": "        target = ROOT / file_name",
+      "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+      "verified": true
+    }
+  ],
+  "coverage": [
+    {
+      "component_id": "client",
+      "stride": "S",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "client",
+      "stride": "T",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "client",
+      "stride": "R",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "client",
+      "stride": "I",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "client",
+      "stride": "D",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "client",
+      "stride": "E",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "app",
+      "stride": "S",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "app",
+      "stride": "T",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "app",
+      "stride": "R",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "app",
+      "stride": "I",
+      "status": "reviewed",
+      "reason": "已读取文件路径处理代码"
+    },
+    {
+      "component_id": "app",
+      "stride": "D",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "app",
+      "stride": "E",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "files",
+      "stride": "S",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "files",
+      "stride": "T",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "files",
+      "stride": "R",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "files",
+      "stride": "I",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "files",
+      "stride": "D",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    },
+    {
+      "component_id": "files",
+      "stride": "E",
+      "status": "not_reviewed",
+      "reason": "本样例未评审该类别"
+    }
+  ]
+}

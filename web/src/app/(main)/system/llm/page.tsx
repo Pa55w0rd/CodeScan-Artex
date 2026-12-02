@@ -407,6 +407,7 @@ function ProfileSheet({
         toast.success(`连接成功 · ${r.latency_ms ?? "?"}ms · ${r.model ?? model}`, {
           description: r.reply ? `回复：${r.reply}` : undefined,
         });
+      else if (r.busy) toast.info("端点正在处理模型请求，本次未测试", { description: r.error });
       else toast.error(`连接失败：${r.error ?? "未知"}`);
     } catch (e) {
       toast.error(`测试出错：${(e as Error).message}`);
@@ -680,8 +681,9 @@ function ProfileSheet({
                   输出上限 · max tokens
                 </Label>
                 <p className="text-muted-foreground text-xs">
-                  单次回复最多生成多少 token，随每次请求发出。0（默认）= 不发送该字段，由服务端默认值决定。
-                  这与上面的「上下文窗口」是两回事：那是模型总容量，只在本地用来算压缩阈值。
+                  单次回复的输出预算。0 使用阶段默认：目标拆解最多 4096，规划、审计及会话最多
+                  8192；填写更小值时取更小值。
+                  大任务通过多轮保存材料继续推进。上下文窗口表示模型总容量，本地会提前压缩，为工具和下一轮回复预留空间。
                   设太小会让推理模型在思考阶段就被截断，一个字答案都出不来。
                 </p>
               </div>

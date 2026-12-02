@@ -218,6 +218,13 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 
 // AddIntent is a convenience: an open intent.
 func (s *ExplorationStore) AddIntent(payload map[string]any, priority int, anchors []int64, origin string) (int64, error) {
+	var modelOnly bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE exploration_id=$1 AND task_mode='threat_modeling')`, s.expID).Scan(&modelOnly); err != nil {
+		return 0, err
+	}
+	if modelOnly {
+		return 0, fmt.Errorf("独立威胁建模任务不接受代码审计意图；请新建代码审计任务")
+	}
 	if origin == "" {
 		origin = "planner"
 	}
@@ -1447,6 +1454,7 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 		CASE
 			WHEN COALESCE(a.worker,'')='mainagent' THEN 'main:' || COALESCE(a.main_seg,0)::text
 			WHEN COALESCE(a.worker,'')='planner' THEN 'plan'
+			WHEN COALESCE(a.worker,'') IN ('codeanalyst','threatmodeler') THEN a.worker
 			WHEN n.id IS NOT NULL THEN 'intent:' || n.id::text
 			ELSE ''
 		END AS session_key,
@@ -1456,7 +1464,7 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 	LEFT JOIN exploration_nodes n
 	  ON n.id=a.node_id AND n.exploration_id=a.exploration_id AND n.kind='intent'
 	WHERE a.exploration_id=$1 AND a.kind='result'
-	  AND (COALESCE(a.worker,'') IN ('mainagent','planner') OR n.id IS NOT NULL)
+	  AND (COALESCE(a.worker,'') IN ('mainagent','planner','codeanalyst','threatmodeler') OR n.id IS NOT NULL)
 	GROUP BY session_key
 	ORDER BY session_key`, s.expID)
 	if err != nil {

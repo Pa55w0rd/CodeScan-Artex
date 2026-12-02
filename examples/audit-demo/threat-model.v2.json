@@ -1,0 +1,613 @@
+{
+  "schema_version": "artex-audit/v1",
+  "scope": "仅本地路径穿越样例；不覆盖其他服务或生产环境",
+  "source_revision": "local-demo-v1",
+  "components": [
+    {
+      "id": "client",
+      "name": "外部调用者",
+      "kind": "external_entity",
+      "evidence_ids": [
+        "entry"
+      ]
+    },
+    {
+      "id": "app",
+      "name": "文件读取接口",
+      "kind": "process",
+      "evidence_ids": [
+        "entry"
+      ]
+    },
+    {
+      "id": "files",
+      "name": "本地测试文件",
+      "kind": "data_store",
+      "evidence_ids": [
+        "join"
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "id": "input",
+      "name": "外部输入进入文件系统",
+      "component_ids": [
+        "app",
+        "files"
+      ],
+      "evidence_ids": [
+        "join"
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": "read",
+      "from": "client",
+      "to": "app",
+      "data": "name 参数",
+      "boundary_ids": [
+        "input"
+      ],
+      "evidence_ids": [
+        "entry"
+      ],
+      "protection": "检查处理器没有应用级认证/授权；启动仅绑定本机回环 HTTP，没有 TLS；标准库行为和其他部署条件仍需核验"
+    },
+    {
+      "id": "file",
+      "from": "app",
+      "to": "files",
+      "data": "读取指定文件",
+      "boundary_ids": [
+        "input"
+      ],
+      "evidence_ids": [
+        "join"
+      ],
+      "protection": "检查处理器没有应用级认证/授权；启动仅绑定本机回环 HTTP，没有 TLS；标准库行为和其他部署条件仍需核验"
+    }
+  ],
+  "threats": [
+    {
+      "id": "T-path",
+      "stride": "I",
+      "scenario": "未检查规范化路径是否仍在公开目录，导致读取目录外测试canary",
+      "preconditions": [
+        "攻击者可控制name参数"
+      ],
+      "flow_ids": [
+        "read",
+        "file"
+      ],
+      "evidence_ids": [
+        "join"
+      ],
+      "mitigation": "规范化路径并检查其位于公开目录",
+      "validation_plan": "逐跳核对 query 参数、ROOT 拼接和 read_bytes，检索路径归属限制及父类防护反证；本地正常文件作阴性对照，目录外固定测试 canary 作专属观察，不读取真实敏感文件"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "join",
+      "path": "app.py",
+      "start_line": 11,
+      "end_line": 11,
+      "snippet": "        target = ROOT / file_name",
+      "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+      "verified": true
+    },
+    {
+      "id": "entry",
+      "path": "app.py",
+      "start_line": 8,
+      "end_line": 10,
+      "snippet": "class Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        file_name = parse_qs(urlsplit(self.path).query).get(\"name\", [\"hello.txt\"])[0]"
+    },
+    {
+      "id": "handler",
+      "path": "app.py",
+      "start_line": 9,
+      "end_line": 20,
+      "snippet": "    def do_GET(self):\n        file_name = parse_qs(urlsplit(self.path).query).get(\"name\", [\"hello.txt\"])[0]\n        target = ROOT / file_name\n        try:\n            data = target.read_bytes()\n        except (OSError, ValueError):\n            self.send_error(404)\n            return\n        self.send_response(200)\n        self.send_header(\"Content-Type\", \"text/plain; charset=utf-8\")\n        self.end_headers()\n        self.wfile.write(data)"
+    },
+    {
+      "id": "startup",
+      "path": "app.py",
+      "start_line": 22,
+      "end_line": 23,
+      "snippet": "if __name__ == \"__main__\":\n    HTTPServer((\"127.0.0.1\", 18765), Handler).serve_forever()"
+    }
+  ],
+  "coverage": [
+    {
+      "component_id": "client",
+      "stride": "S",
+      "status": "reviewed",
+      "reason": "处理器未进行应用身份校验；仅记录匿名入口，尚未推断身份冒用影响"
+    },
+    {
+      "component_id": "client",
+      "stride": "T",
+      "status": "reviewed",
+      "reason": "参数可影响路径选择，检查拼接与读取路径，写入及修改行为不在此处理器出现"
+    },
+    {
+      "component_id": "client",
+      "stride": "R",
+      "status": "reviewed",
+      "reason": "处理器未自定义审计记录；父类日志和部署采集行为列为未知待核验"
+    },
+    {
+      "component_id": "client",
+      "stride": "I",
+      "status": "reviewed",
+      "reason": "读取边界需验证目录归属，已关联路径读取威胁假设，尚未证明实际利用"
+    },
+    {
+      "component_id": "client",
+      "stride": "D",
+      "status": "reviewed",
+      "reason": "同步读取可能涉及资源消耗，未进行容量或压力测试，后续核对资源边界"
+    },
+    {
+      "component_id": "client",
+      "stride": "E",
+      "status": "reviewed",
+      "reason": "检查范围内无角色切换代码；文件权限和进程权限作为后续利用前提核对"
+    },
+    {
+      "component_id": "app",
+      "stride": "S",
+      "status": "reviewed",
+      "reason": "处理器未进行应用身份校验；仅记录匿名入口，尚未推断身份冒用影响"
+    },
+    {
+      "component_id": "app",
+      "stride": "T",
+      "status": "reviewed",
+      "reason": "参数可影响路径选择，检查拼接与读取路径，写入及修改行为不在此处理器出现"
+    },
+    {
+      "component_id": "app",
+      "stride": "R",
+      "status": "reviewed",
+      "reason": "处理器未自定义审计记录；父类日志和部署采集行为列为未知待核验"
+    },
+    {
+      "component_id": "app",
+      "stride": "I",
+      "status": "reviewed",
+      "reason": "读取边界需验证目录归属，已关联路径读取威胁假设，尚未证明实际利用"
+    },
+    {
+      "component_id": "app",
+      "stride": "D",
+      "status": "reviewed",
+      "reason": "同步读取可能涉及资源消耗，未进行容量或压力测试，后续核对资源边界"
+    },
+    {
+      "component_id": "app",
+      "stride": "E",
+      "status": "reviewed",
+      "reason": "检查范围内无角色切换代码；文件权限和进程权限作为后续利用前提核对"
+    },
+    {
+      "component_id": "files",
+      "stride": "S",
+      "status": "reviewed",
+      "reason": "处理器未进行应用身份校验；仅记录匿名入口，尚未推断身份冒用影响"
+    },
+    {
+      "component_id": "files",
+      "stride": "T",
+      "status": "reviewed",
+      "reason": "参数可影响路径选择，检查拼接与读取路径，写入及修改行为不在此处理器出现"
+    },
+    {
+      "component_id": "files",
+      "stride": "R",
+      "status": "reviewed",
+      "reason": "处理器未自定义审计记录；父类日志和部署采集行为列为未知待核验"
+    },
+    {
+      "component_id": "files",
+      "stride": "I",
+      "status": "reviewed",
+      "reason": "读取边界需验证目录归属，已关联路径读取威胁假设，尚未证明实际利用"
+    },
+    {
+      "component_id": "files",
+      "stride": "D",
+      "status": "reviewed",
+      "reason": "同步读取可能涉及资源消耗，未进行容量或压力测试，后续核对资源边界"
+    },
+    {
+      "component_id": "files",
+      "stride": "E",
+      "status": "reviewed",
+      "reason": "检查范围内无角色切换代码；文件权限和进程权限作为后续利用前提核对"
+    }
+  ],
+  "methodology": "code-first-stride/v2",
+  "context": {
+    "purpose": "仅评审仓库本地路径读取样例的源码；不覆盖生产环境",
+    "stack": [
+      "Python 3",
+      "标准库 http.server / pathlib"
+    ],
+    "assets": [
+      "公开目录文件",
+      "目录外测试 canary"
+    ],
+    "deployment": "app.py 作为主模块启动时绑定 127.0.0.1:18765；未验证其他部署方式",
+    "ai_applicability": "已检查 app.py 的导入、处理器和启动代码，未发现模型、代理、工具委托或记忆能力，不适用 AI 专项边界"
+  },
+  "entry_points": [
+    {
+      "id": "get-file",
+      "kind": "http",
+      "locator": "GET /?name={file}；do_GET 对路径不另做过滤",
+      "handler": "app.py:Handler.do_GET",
+      "component_id": "app",
+      "authentication": "处理器内没有身份校验；标准库和其他部署层行为待核验",
+      "authorization": "ROOT 拼接后直接 read_bytes；未检查规范化后的目录归属",
+      "exposure": "默认仅本机回环访问",
+      "condition": "app.py 以主模块运行，固定 127.0.0.1:18765",
+      "status": "confirmed",
+      "evidence_ids": [
+        "entry",
+        "handler",
+        "startup"
+      ]
+    }
+  ],
+  "control_reviews": [
+    {
+      "domain": "authentication",
+      "status": "missing",
+      "reason": "检查 do_GET 处理器未发现身份校验；本样例预期匿名访问，不据此宣称认证漏洞",
+      "evidence_ids": [
+        "handler"
+      ],
+      "validation_plan": ""
+    },
+    {
+      "domain": "authorization",
+      "status": "missing",
+      "reason": "目标路径拼接后读取，未核对规范化路径的目录归属",
+      "evidence_ids": [
+        "join"
+      ],
+      "validation_plan": ""
+    },
+    {
+      "domain": "input_output",
+      "status": "partial",
+      "reason": "query 参数经过 parse_qs，但未实施路径约束；响应固定 text/plain",
+      "evidence_ids": [
+        "handler"
+      ],
+      "validation_plan": ""
+    },
+    {
+      "domain": "data_protection",
+      "status": "partial",
+      "reason": "默认回环 HTTP，公开文件目录和目录外测试数据的隔离有待漏洞验证",
+      "evidence_ids": [
+        "startup",
+        "join"
+      ],
+      "validation_plan": ""
+    },
+    {
+      "domain": "configuration",
+      "status": "partial",
+      "reason": "启动地址和端口固定；未发现其他部署配置，其他运行方式在范围外",
+      "evidence_ids": [
+        "startup"
+      ],
+      "validation_plan": ""
+    },
+    {
+      "domain": "dependencies",
+      "status": "unknown",
+      "reason": "源码使用 Python 标准库；实际解释器及标准库版本尚未采集",
+      "evidence_ids": [],
+      "validation_plan": "采集实际解释器版本与标准库源码，核对 HTTP 处理和路径解析语义，不从导入语句推断运行版本"
+    },
+    {
+      "domain": "logging",
+      "status": "unknown",
+      "reason": "未提供访问日志样本，父类默认日志行为及部署采集尚未核对",
+      "evidence_ids": [],
+      "validation_plan": "核对匹配运行版本的 BaseHTTPRequestHandler 日志实现与本地样例日志；不访问生产系统"
+    },
+    {
+      "domain": "availability",
+      "status": "partial",
+      "reason": "同步 HTTPServer 处理文件读取；尚未评估资源上限与并发行为",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ],
+      "validation_plan": "后续仅在隔离环境评估边界输入和资源上限，未运行压力测试"
+    }
+  ],
+  "assumptions": [
+    {
+      "id": "runtime",
+      "statement": "实际 Python/标准库版本和额外部署中间件尚未采集",
+      "status": "unknown",
+      "evidence_ids": [],
+      "validation_plan": "在本地复现环境采集版本、启动命令及代理配置，复核入口和权限假设"
+    }
+  ],
+  "element_coverage": [
+    {
+      "kind": "flow",
+      "id": "read",
+      "stride": "S",
+      "status": "reviewed",
+      "reason": "处理器未进行应用身份校验；仅记录匿名入口，尚未推断身份冒用影响",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "read",
+      "stride": "T",
+      "status": "reviewed",
+      "reason": "参数可影响路径选择，检查拼接与读取路径，写入及修改行为不在此处理器出现",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "read",
+      "stride": "R",
+      "status": "reviewed",
+      "reason": "处理器未自定义审计记录；父类日志和部署采集行为列为未知待核验",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "read",
+      "stride": "I",
+      "status": "reviewed",
+      "reason": "读取边界需验证目录归属，已关联路径读取威胁假设，尚未证明实际利用",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "read",
+      "stride": "D",
+      "status": "reviewed",
+      "reason": "同步读取可能涉及资源消耗，未进行容量或压力测试，后续核对资源边界",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "read",
+      "stride": "E",
+      "status": "reviewed",
+      "reason": "检查范围内无角色切换代码；文件权限和进程权限作为后续利用前提核对",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "file",
+      "stride": "S",
+      "status": "reviewed",
+      "reason": "处理器未进行应用身份校验；仅记录匿名入口，尚未推断身份冒用影响",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "file",
+      "stride": "T",
+      "status": "reviewed",
+      "reason": "参数可影响路径选择，检查拼接与读取路径，写入及修改行为不在此处理器出现",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "file",
+      "stride": "R",
+      "status": "reviewed",
+      "reason": "处理器未自定义审计记录；父类日志和部署采集行为列为未知待核验",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "file",
+      "stride": "I",
+      "status": "reviewed",
+      "reason": "读取边界需验证目录归属，已关联路径读取威胁假设，尚未证明实际利用",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "file",
+      "stride": "D",
+      "status": "reviewed",
+      "reason": "同步读取可能涉及资源消耗，未进行容量或压力测试，后续核对资源边界",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "flow",
+      "id": "file",
+      "stride": "E",
+      "status": "reviewed",
+      "reason": "检查范围内无角色切换代码；文件权限和进程权限作为后续利用前提核对",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "boundary",
+      "id": "input",
+      "stride": "S",
+      "status": "reviewed",
+      "reason": "处理器未进行应用身份校验；仅记录匿名入口，尚未推断身份冒用影响",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "boundary",
+      "id": "input",
+      "stride": "T",
+      "status": "reviewed",
+      "reason": "参数可影响路径选择，检查拼接与读取路径，写入及修改行为不在此处理器出现",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "boundary",
+      "id": "input",
+      "stride": "R",
+      "status": "reviewed",
+      "reason": "处理器未自定义审计记录；父类日志和部署采集行为列为未知待核验",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "boundary",
+      "id": "input",
+      "stride": "I",
+      "status": "reviewed",
+      "reason": "读取边界需验证目录归属，已关联路径读取威胁假设，尚未证明实际利用",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "boundary",
+      "id": "input",
+      "stride": "D",
+      "status": "reviewed",
+      "reason": "同步读取可能涉及资源消耗，未进行容量或压力测试，后续核对资源边界",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "boundary",
+      "id": "input",
+      "stride": "E",
+      "status": "reviewed",
+      "reason": "检查范围内无角色切换代码；文件权限和进程权限作为后续利用前提核对",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "entry_point",
+      "id": "get-file",
+      "stride": "S",
+      "status": "reviewed",
+      "reason": "处理器未进行应用身份校验；仅记录匿名入口，尚未推断身份冒用影响",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "entry_point",
+      "id": "get-file",
+      "stride": "T",
+      "status": "reviewed",
+      "reason": "参数可影响路径选择，检查拼接与读取路径，写入及修改行为不在此处理器出现",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "entry_point",
+      "id": "get-file",
+      "stride": "R",
+      "status": "reviewed",
+      "reason": "处理器未自定义审计记录；父类日志和部署采集行为列为未知待核验",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "entry_point",
+      "id": "get-file",
+      "stride": "I",
+      "status": "reviewed",
+      "reason": "读取边界需验证目录归属，已关联路径读取威胁假设，尚未证明实际利用",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "entry_point",
+      "id": "get-file",
+      "stride": "D",
+      "status": "reviewed",
+      "reason": "同步读取可能涉及资源消耗，未进行容量或压力测试，后续核对资源边界",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    },
+    {
+      "kind": "entry_point",
+      "id": "get-file",
+      "stride": "E",
+      "status": "reviewed",
+      "reason": "检查范围内无角色切换代码；文件权限和进程权限作为后续利用前提核对",
+      "evidence_ids": [
+        "handler",
+        "startup"
+      ]
+    }
+  ]
+}

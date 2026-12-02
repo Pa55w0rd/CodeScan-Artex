@@ -5,6 +5,7 @@
 
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
+import { clearAuthToken, readAuthToken } from "@/lib/auth-token";
 import { mockHandle } from "@/lib/mock/handler";
 import type {
   ActiveFindingRetest,
@@ -67,6 +68,7 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
+  ModelRequestCall,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
@@ -89,6 +91,7 @@ import type {
   TaskCategory,
   TaskConstraint,
   TaskGoal,
+  GoalDecomposition,
   TaskLLMResolutions,
   TaskNode,
   TaskScopeRow,
@@ -119,8 +122,7 @@ import type {
 } from "@/lib/types";
 
 function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
+  return readAuthToken();
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
@@ -136,8 +138,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (r.status === 401) {
     if (typeof window !== "undefined") {
-      localStorage.removeItem("artex_token");
-      document.cookie = "artex_token=; path=/; max-age=0";
+      clearAuthToken();
       window.location.href = "/login";
     }
     throw new Error("未授权");
@@ -297,8 +298,7 @@ export const api = {
 
   // ---- departments（部门管理）----
   departments: () => get<{ departments: Department[] }>("/departments").then((r) => arr(r.departments)),
-  createDepartment: (name: string, description: string) =>
-    post<Department>("/departments", { name, description }),
+  createDepartment: (name: string, description: string) => post<Department>("/departments", { name, description }),
   updateDepartment: (id: number, name: string, description: string) =>
     patch<Department>(`/departments/${id}`, { name, description }),
   deleteDepartment: (id: number) => del<{ deleted: number }>(`/departments/${id}`),
@@ -336,8 +336,7 @@ export const api = {
           return;
         }
         if (xhr.status === 401) {
-          localStorage.removeItem("artex_token");
-          document.cookie = "artex_token=; path=/; max-age=0";
+          clearAuthToken();
           window.location.href = "/login";
           reject(new Error("未授权"));
           return;
@@ -357,6 +356,7 @@ export const api = {
   setTaskDepartment: (id: string, departmentId: number | null) =>
     post<Task>(`/tasks/${encodeURIComponent(id)}/department`, { department_id: departmentId }),
   createTask: (input: {
+    taskMode?: "full_audit" | "code_audit" | "threat_modeling";
     name?: string;
     categoryId?: number;
     description: string;
@@ -377,6 +377,7 @@ export const api = {
     autoStart?: boolean;
   }) =>
     post<Task>("/tasks", {
+      task_mode: input.taskMode ?? "full_audit",
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,
@@ -554,7 +555,10 @@ export const api = {
   // ---- 目标管理（总览）----
   // 本任务全部目标（text/vulnclass/state）。
   taskGoals: (id: string) =>
-    get<{ goals: TaskGoal[] | null }>(`/tasks/${id}/goals`).then((response) => ({ goals: arr(response.goals) })),
+    get<{ goals: TaskGoal[] | null; decomposition?: GoalDecomposition }>(`/tasks/${id}/goals`).then((response) => ({
+      goals: arr(response.goals),
+      decomposition: response.decomposition,
+    })),
   // 人工新增目标：写入图谱并通知 planner、复活任务。
   addGoal: (id: string, text: string, vulnclass?: string) =>
     post<TaskGoal>(`/tasks/${id}/goals`, { text, vulnclass: vulnclass ?? "" }),
@@ -1082,8 +1086,7 @@ export const api = {
   // 渠道是多实例资源（同一类型可配多个机器人、各有过滤规则），因此独立成组，
   // 不塞进扁平的 settings 键值里。
   notifyMeta: () => get<NotificationMeta>(`/notify/meta`),
-  notifyChannels: () =>
-    get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
+  notifyChannels: () => get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
   notifyCreateChannel: (payload: {
     name: string;
     kind: string;
@@ -1200,7 +1203,15 @@ export const api = {
     session_header_key = "", // 非空=测试请求也带该自定义会话头（值为一次性 session id）
   ) =>
     // reply = 模型实际回复(已截断);一个字都不回的配置后端直接判失败
-    post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", {
+    post<{
+      ok: boolean;
+      busy?: boolean;
+      active_requests?: number;
+      error?: string;
+      latency_ms?: number;
+      model?: string;
+      reply?: string;
+    }>("/llm/test", {
       provider,
       model,
       base_url,
@@ -1229,7 +1240,7 @@ export const api = {
     priority?: number; // 轮询顺位，越大越先用
     pool_exclude?: boolean; // true=不作为故障转移目标
     streaming?: boolean; // true(默认)=流式 | false=非流式
-    max_tokens?: number; // 单次回复输出上限；0=不发送，由服务端默认值决定
+    max_tokens?: number; // 单次回复预算；0使用阶段默认，更小配置优先
     max_tokens_field?: string; // ""=max_tokens(默认) | "max_completion_tokens"（仅 openai 格式）
     session_header_key?: string; // 非空=每次请求带该 HTTP 头，头值=当前会话 session id；""=不发送
     retry?: LLMRetryOverride; // 本配置的重试覆盖；各项留 0 = 跟随全局重试策略
@@ -1585,6 +1596,10 @@ export const api = {
   // per-agent 绑定 / 轮询 / 中断消耗都覆盖）。
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+  modelRequestCalls: (task: string, page = 0, size = 20) =>
+    get<{ calls: ModelRequestCall[]; total: number; page: number; size: number }>(
+      `/tasks/${encodeURIComponent(task)}/llm-calls?page=${page}&size=${size}`,
+    ),
 
   // ---- 一键更新 ----
   // 检查以后端为准：下载是后端做的，浏览器能连 GitHub 而服务器连不上的情况很常见

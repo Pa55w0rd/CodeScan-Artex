@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { AuditCoveragePanel } from "@/components/audit-coverage-panel";
+import { ThreatModelPanel } from "@/components/audit-evidence-panel";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -33,6 +35,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   Popover,
@@ -73,6 +76,7 @@ const NO_DEPARTMENT = "__none__";
 const TABS = [
   { value: "sessions", label: "会话" },
   { value: "overview", label: "总览" },
+  { value: "threat-model", label: "威胁建模" },
   { value: "graph", label: "探索链路" },
   { value: "broadcast", label: "播报板" },
   { value: "findings", label: "发现" },
@@ -478,6 +482,15 @@ function TaskDetailInner() {
           <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
             {task.name || task.description}
           </h1>
+          <Badge variant="outline" className="hidden sm:inline-flex">
+            {task.task_mode === "full_audit"
+              ? "完整审计"
+              : task.task_mode === "threat_modeling"
+                ? "独立威胁建模"
+                : task.task_mode === "code_audit"
+                  ? "独立代码审计"
+                  : "组合审计"}
+          </Badge>
           <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
             {task.id}
           </code>
@@ -626,7 +639,11 @@ function TaskDetailInner() {
                 )}
                 <p className="text-xs text-muted-foreground">
                   {canWrite
-                    ? "开启前探索链路与目标是空的；开启后主 Agent 会把目标拆成意图并派发给 Worker。"
+                    ? task.task_mode === "full_audit"
+                      ? "开启后先拆解目标并完成威胁建模，基础检查通过后在本任务继续代码审计，交付证据、PoC 材料与报告。"
+                      : task.task_mode === "threat_modeling"
+                        ? "开启后由规划者直接读取源码并分批保存威胁模型，检查通过后结束建模任务。"
+                        : "开启后拆解目标并派发审计意图，逐批保存代码证据与覆盖进度。"
                     : "部门访客为只读：需要部门所有者或管理员点击「开启任务」后才能开始审计。"}
                 </p>
               </div>
@@ -634,10 +651,14 @@ function TaskDetailInner() {
           </Card>
         )}
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} canWrite={canWrite} />
+          <SessionsTab taskId={id} canWrite={canWrite} mode={task?.task_mode} />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <OverviewTab taskId={id} canWrite={canWrite} />
+        </TabsContent>
+        <TabsContent value="threat-model" className="mt-0 space-y-4">
+          <ThreatModelPanel taskId={id} />
+          {task.task_mode !== "threat_modeling" && <AuditCoveragePanel taskId={id} />}
         </TabsContent>
         <TabsContent value="graph" className="mt-0">
           <GraphTab taskId={id} />

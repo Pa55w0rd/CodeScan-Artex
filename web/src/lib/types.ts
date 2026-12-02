@@ -43,6 +43,7 @@ export interface Task {
   department_name?: string;
   created_by?: number | null; // 创建者账号 id
   source_path?: string; // 上传源码包解压后的目录（相对数据根），如 tasks/12/source
+  task_mode?: "full_audit" | "code_audit" | "threat_modeling" | "legacy_audit";
   can_write?: boolean; // 当前账号对该任务是否有写权限（部门访客=false，前端据此只读）
 }
 
@@ -454,6 +455,15 @@ export interface ExplorationNodeQuery {
 }
 
 // 目标管理卡片用的目标(后端已把 payload 拆成 text/vulnclass)。
+export interface GoalDecomposition {
+  state: "" | "pending" | "running" | "retry_wait" | "completed" | "not_required";
+  attempts: number;
+  fallback_goal_id?: number;
+  goal_ids?: number[];
+  last_error?: string;
+  next_retry_at?: string;
+}
+
 export interface TaskGoal {
   id: string;
   text: string;
@@ -662,6 +672,7 @@ export interface Activity {
   detail?: string;
   metadata?: {
     llm_transition?: LLMTransition;
+    run_checkpoint?: { reason?: string };
   };
   source_task_id?: string;
   inherited?: boolean;
@@ -768,6 +779,8 @@ export interface TaskLLMResolution {
 }
 
 export interface TaskLLMResolutions {
+  codeanalyst?: TaskLLMResolution;
+  threatmodeler?: TaskLLMResolution;
   mainagent: TaskLLMResolution;
   planner: TaskLLMResolution;
   worker: TaskLLMResolution;
@@ -840,7 +853,7 @@ export interface LogLine {
   text: string;
 }
 
-export type SessionRole = "mainagent" | "planner" | "worker" | "system";
+export type SessionRole = "mainagent" | "planner" | "codeanalyst" | "threatmodeler" | "worker" | "system";
 export type SessionStatus = "running" | "paused" | "done" | "blocked" | "exhausted" | "pending" | "stopped" | "deleted";
 
 // Daily token aggregate bucket (GET /api/tokens/daily).
@@ -1128,7 +1141,7 @@ export interface LLMProfile {
   pool_exclude?: boolean;
   // true（默认）= 流式(SSE) | false = 真·非流式(stream:false，一次性返回)。
   streaming?: boolean;
-  // 单次回复的输出上限(token)。0 = 不发送该字段，由服务端默认值决定。
+  // 单次回复预算；0 使用阶段默认，拆解4096、其他8192，更小配置优先。
   // 注意与 context_window_k 区分：后者是模型总容量，只在本地用于压缩阈值。
   max_tokens?: number;
   // 上限用哪个请求字段名，仅 format="openai" 有意义：
@@ -1492,9 +1505,20 @@ export interface ToolStat {
 }
 
 // ---- LLM recording ----
-export interface LLMRecordItem {
+export interface ModelRequestMetrics {
+  timing_mode?: "streaming" | "non_streaming";
+  first_token_at?: string;
+  ttft_ms?: number | null;
+  decode_ms?: number | null;
+  prefill_tokens_per_second?: number | null;
+  decode_tokens_per_second?: number | null;
+}
+
+export interface LLMRecordItem extends ModelRequestMetrics {
   id: number;
   ts: string;
+  started_at?: string;
+  completed_at?: string;
   model: string;
   profile_name: string;
   session_id: string;
@@ -1507,6 +1531,22 @@ export interface LLMRecordItem {
   cache_write: number;
   status: string;
   error?: string;
+}
+
+export interface ModelRequestCall extends ModelRequestMetrics {
+  id: number;
+  recorded_at: string;
+  started_at?: string;
+  completed_at?: string;
+  model: string;
+  profile_name: string;
+  worker: string;
+  latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read: number;
+  cache_write: number;
+  status: string;
 }
 
 export interface LLMRecordDetail extends LLMRecordItem {

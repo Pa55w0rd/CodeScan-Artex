@@ -13,17 +13,20 @@ import (
 // only the dimensions needed to slice token spend (model / profile / task / agent),
 // never any prompt or response content.
 type LLMUsage struct {
-	TaskID        string `json:"task_id"`        // task registry id (matches llm_records.task_id)
-	ExplorationID int64  `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
-	Worker        string `json:"worker"`         // agent lane: worker / planner / mainagent / goals
-	Model         string `json:"model"`
-	ProfileName   string `json:"profile_name"`
-	LatencyMs     int    `json:"latency_ms"`
-	InputTokens   int    `json:"input_tokens"`
-	OutputTokens  int    `json:"output_tokens"`
-	CacheRead     int    `json:"cache_read"`
-	CacheWrite    int    `json:"cache_write"`
-	Status        string `json:"status"` // ok | error
+	LLMCallMetrics
+	StartedAt     *time.Time `json:"started_at,omitempty"`
+	CompletedAt   *time.Time `json:"completed_at,omitempty"`
+	TaskID        string     `json:"task_id"`        // task registry id (matches llm_records.task_id)
+	ExplorationID int64      `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
+	Worker        string     `json:"worker"`         // agent lane: worker / planner / mainagent / goals
+	Model         string     `json:"model"`
+	ProfileName   string     `json:"profile_name"`
+	LatencyMs     int        `json:"latency_ms"`
+	InputTokens   int        `json:"input_tokens"`
+	OutputTokens  int        `json:"output_tokens"`
+	CacheRead     int        `json:"cache_read"`
+	CacheWrite    int        `json:"cache_write"`
+	Status        string     `json:"status"` // ok | error
 }
 
 const llmUsageSchema = `
@@ -45,6 +48,18 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_exp   ON llm_usage(exploration_id);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_task_id ON llm_usage(task_id, id DESC);
+`
+
+const llmUsageMigrate = `
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS timing_mode TEXT;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS first_token_at TIMESTAMPTZ;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS ttft_ms DOUBLE PRECISION;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS decode_ms DOUBLE PRECISION;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS prefill_tokens_per_second DOUBLE PRECISION;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS decode_tokens_per_second DOUBLE PRECISION;
 `
 
 // EnsureLLMUsageTable creates the llm_usage metering table if it does not exist.
@@ -60,6 +75,9 @@ func (d *DB) EnsureLLMUsageTable() error {
 	if _, err := tx.Exec(llmUsageSchema); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(llmUsageMigrate); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -71,10 +89,11 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 		expID = u.ExplorationID
 	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, started_at, completed_at, timing_mode, first_token_at, ttft_ms, decode_ms, prefill_tokens_per_second, decode_tokens_per_second)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,$13,NULLIF($14,''),$15,$16,$17,$18,$19)`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.StartedAt, u.CompletedAt,
+		u.TimingMode, u.FirstTokenAt, u.TTFTMs, u.DecodeMs, u.PrefillTokensPerSecond, u.DecodeTokensPerSecond)
 	return err
 }
 

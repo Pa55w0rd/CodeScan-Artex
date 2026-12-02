@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/audit"
+
 	"github.com/Autumn-27/artex/notify"
 )
 
@@ -329,12 +331,14 @@ type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	AssetIDs                                             []int64
+	Audit                                                *audit.Case
 }
 
 type RecordedFinding struct {
-	FindingID int64           `json:"finding_id,string"`
-	NodeID    int64           `json:"finding_node_id,string"`
-	Traffic   *FindingTraffic `json:"traffic"`
+	FindingID    int64           `json:"finding_id,string"`
+	NodeID       int64           `json:"finding_node_id,string"`
+	Traffic      *FindingTraffic `json:"traffic"`
+	AuditQuality *audit.Quality  `json:"audit_quality,omitempty"`
 }
 
 // ctx 由调用方传入本次事务所用的上下文（而非在内部取 context.Background）：
@@ -385,6 +389,13 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids)
 VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw)).Scan(&out.FindingID); err != nil {
 		return nil, err
+	}
+	if in.Audit != nil {
+		if _, err := SaveAuditRecordTx(ctx, tx, 0, out.FindingID, "finding_case", 0, in.Audit, in.Worker); err != nil {
+			return nil, err
+		}
+		q := in.Audit.Assess()
+		out.AuditQuality = &q
 	}
 	// 在**同一事务**里登记一条推送事件：提交即保证「漏洞落库」与「推送任务存在」
 	// 原子一致，不存在提交成功却没入队、消息永久丢失的窗口。

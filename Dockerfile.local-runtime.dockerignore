@@ -1,0 +1,11 @@
+**
+!Dockerfile.local-runtime
+!Dockerfile.local-runtime.dockerignore
+!dist/
+!dist/local/
+!dist/local/artex
+!dist/local/artex-audit
+!dist/local/build-manifest.json
+!start.sh
+!skills/
+!skills/**

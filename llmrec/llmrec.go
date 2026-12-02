@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"iter"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -121,7 +122,6 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	// stats and must be complete even for interrupted/failed runs, so it is NOT
 	// gated. Only body serialization + response accumulation are skipped when off.
 	recordBodies := r.enabled == nil || r.enabled()
-	start := time.Now()
 	session := transcript.SessionIDFrom(ctx)
 	parsedID, worker := parseSession(session)
 	if ov := workerFrom(ctx); ov != "" {
@@ -148,12 +148,20 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	}
 
 	return func(yield func(llm.StreamEvent, error) bool) {
+		reservation, budgetErr := r.reserveBudget(ctx, req)
+		if budgetErr != nil {
+			yield(llm.StreamEvent{}, budgetErr)
+			return
+		}
+		start := time.Now()
 		var (
-			textBuf     strings.Builder
-			thinkingBuf strings.Builder
-			usage       llm.Usage
-			stopReason  string
-			streamErr   error
+			textBuf       strings.Builder
+			thinkingBuf   strings.Builder
+			usage         llm.Usage
+			stopReason    string
+			streamErr     error
+			timing        streamTiming
+			usageComplete bool
 		)
 
 		finished := false
@@ -162,18 +170,29 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				return
 			}
 			finished = true
+			completed := time.Now()
 			status := "ok"
 			if err != nil {
 				status = "error"
 			}
 			// Lightweight metering row — always written.
-			r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+			metrics := timing.metrics(start, completed, usage, err == nil)
+			r.settleBudget(ctx, reservation, usage, err == nil && usageComplete)
+			r.recordUsage(taskID, expID, worker, usage, start, completed, status, metrics)
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
-				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
+				r.record(req, session, taskID, worker, reqBody, capt, start, completed, textBuf.String(), thinkingBuf.String(), usage, stopReason, err, metrics)
 			}
 		}
-		defer func() { finish(ctx.Err()) }()
+		defer func() {
+			if !finished {
+				err := ctx.Err()
+				if err == nil {
+					err = context.Canceled // consumer stopped before normal stream end
+				}
+				finish(err)
+			}
+		}()
 
 		for ev, err := range r.inner.Stream(ctx, req) {
 			if err != nil {
@@ -184,7 +203,13 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				}
 				return
 			}
+			if ev.Type == llm.SEMessageStop {
+				usageComplete = true
+			}
 			// Always track usage (cheap); accumulate text/thinking only for bodies.
+			if isOutputEvent(ev) {
+				timing.observe(time.Now())
+			}
 			// Anthropic (and the other providers) split token usage across events:
 			// message_start carries ONLY the input side (input + cache), message_delta
 			// ONLY the output. They must be FOLDED with Add — overwriting on delta
@@ -208,6 +233,9 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				usage.Add(ev.Usage)
 			}
 			if !yield(ev, err) {
+				if ev.Type == llm.SEMessageStop {
+					finish(nil) // stopping at the terminal frame consumed the whole call
+				}
 				return
 			}
 		}
@@ -220,6 +248,10 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 // Complete implements the atomic completion path while preserving the same
 // usage metering, normalized body recording and raw wire capture as Stream.
 func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	reservation, budgetErr := r.reserveBudget(ctx, req)
+	if budgetErr != nil {
+		return llm.Message{}, "", llm.Usage{}, budgetErr
+	}
 	recordBodies := r.enabled == nil || r.enabled()
 	start := time.Now()
 	session := transcript.SessionIDFrom(ctx)
@@ -241,15 +273,51 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	}
 
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
+	r.settleBudget(ctx, reservation, usage, err == nil)
+	completed := time.Now()
 	status := "ok"
 	if err != nil {
 		status = "error"
 	}
-	r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+	metrics := db.LLMCallMetrics{TimingMode: "non_streaming"}
+	r.recordUsage(taskID, expID, worker, usage, start, completed, status, metrics)
 	if recordBodies {
-		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
+		r.record(req, session, taskID, worker, reqBody, capt, start, completed, msg.Text(), thinkingText(msg), usage, stopReason, err, metrics)
 	}
 	return msg, stopReason, usage, err
+}
+
+func (r *Recorder) reserveBudget(ctx context.Context, req llm.CompletionRequest) (string, error) {
+	// Only explicit task attribution is safe; an exploration ID is not a task ID.
+	taskID, err := strconv.ParseInt(TaskIDFrom(ctx), 10, 64)
+	if r.pg == nil || err != nil || taskID <= 0 {
+		return "", nil
+	}
+	encoded, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	output := req.MaxTokens
+	if output <= 0 {
+		output = 32768
+	}
+	// Admission estimate, not a tokenizer or a provider billing measurement.
+	return r.pg.ReserveTaskCall(ctx, taskID, int64(len(encoded))+int64(output))
+}
+
+func (r *Recorder) settleBudget(ctx context.Context, id string, usage llm.Usage, complete bool) {
+	if id == "" {
+		return
+	}
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	reported := int64(0)
+	if complete {
+		reported = int64(usage.InputTokens) + int64(usage.OutputTokens)
+	}
+	if err := r.pg.SettleTaskCall(settleCtx, id, reported); err != nil {
+		log.Printf("[llmbudget] settle: %v", err)
+	}
 }
 
 func thinkingText(msg llm.Message) string {
@@ -264,7 +332,7 @@ func thinkingText(msg llm.Message) string {
 
 // recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
 // zero-token calls with no model, which carry nothing worth metering.
-func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage llm.Usage, start, completed time.Time, status string, metrics db.LLMCallMetrics) {
 	if r.pg == nil {
 		return
 	}
@@ -273,17 +341,20 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage 
 		return
 	}
 	err := r.pg.InsertLLMUsage(&db.LLMUsage{
-		TaskID:        taskID,
-		ExplorationID: expID,
-		Worker:        worker,
-		Model:         r.model,
-		ProfileName:   r.prof,
-		LatencyMs:     latencyMs,
-		InputTokens:   usage.InputTokens,
-		OutputTokens:  usage.OutputTokens,
-		CacheRead:     usage.CacheReadTokens,
-		CacheWrite:    usage.CacheWriteTokens,
-		Status:        status,
+		LLMCallMetrics: metrics,
+		TaskID:         taskID,
+		ExplorationID:  expID,
+		Worker:         worker,
+		Model:          r.model,
+		ProfileName:    r.prof,
+		LatencyMs:      int(completed.Sub(start).Milliseconds()),
+		StartedAt:      &start,
+		CompletedAt:    &completed,
+		InputTokens:    usage.InputTokens,
+		OutputTokens:   usage.OutputTokens,
+		CacheRead:      usage.CacheReadTokens,
+		CacheWrite:     usage.CacheWriteTokens,
+		Status:         status,
 	})
 	if err != nil {
 		log.Printf("[llmusage] insert: %v", err)
@@ -293,8 +364,8 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage 
 // record persists one LLM call to PostgreSQL before the provider stream returns.
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.
-func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
-	latency := int(time.Since(start).Milliseconds())
+func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start, completed time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error, metrics db.LLMCallMetrics) {
+	latency := int(completed.Sub(start).Milliseconds())
 	status := "ok"
 	errMsg := ""
 	if streamErr != nil {
@@ -325,20 +396,23 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 	model = r.model
 
 	rec := &db.LLMRecord{
-		SessionID:    session,
-		TaskID:       taskID,
-		Worker:       worker,
-		Model:        model,
-		ProfileName:  r.prof,
-		LatencyMs:    latency,
-		InputTokens:  usage.InputTokens,
-		OutputTokens: usage.OutputTokens,
-		CacheRead:    usage.CacheReadTokens,
-		CacheWrite:   usage.CacheWriteTokens,
-		Status:       status,
-		Error:        errMsg,
-		RequestBody:  reqBody,
-		ResponseBody: string(respBody),
+		LLMCallMetrics: metrics,
+		SessionID:      session,
+		TaskID:         taskID,
+		Worker:         worker,
+		Model:          model,
+		ProfileName:    r.prof,
+		LatencyMs:      latency,
+		StartedAt:      &start,
+		CompletedAt:    &completed,
+		InputTokens:    usage.InputTokens,
+		OutputTokens:   usage.OutputTokens,
+		CacheRead:      usage.CacheReadTokens,
+		CacheWrite:     usage.CacheWriteTokens,
+		Status:         status,
+		Error:          errMsg,
+		RequestBody:    reqBody,
+		ResponseBody:   string(respBody),
 		// Raw wire bodies; empty when the transport did not fill the Capture
 		// (e.g. a provider dialing through a client without the capture hook, or
 		// a call that failed before any HTTP request went out).

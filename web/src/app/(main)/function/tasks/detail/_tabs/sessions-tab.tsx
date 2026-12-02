@@ -149,6 +149,7 @@ function sessionKeyOf(a: Activity): string {
   if (a.worker === "system" || a.kind === "llm_switch" || a.kind === "llm_failover") return "system";
   if (a.worker === "mainagent") return `main:${a.main_seg ?? 0}`; // one key per conversation segment
   if (a.worker === "planner") return "plan";
+  if (a.worker === "codeanalyst" || a.worker === "threatmodeler") return a.worker;
   if (a.intent_id) return `intent:${a.intent_id}`;
   return "unknown";
 }
@@ -238,6 +239,8 @@ function fmtDuration(ms: number): string {
 const roleMeta = {
   mainagent: { label: "主 Agent", icon: UserIcon },
   planner: { label: "规划 Planner", icon: BrainIcon },
+  codeanalyst: { label: "代码理解", icon: BrainIcon },
+  threatmodeler: { label: "威胁建模", icon: BrainIcon },
   worker: { label: "Workers", icon: RadioIcon },
   system: { label: "系统审计", icon: HistoryIcon },
 } as const;
@@ -277,6 +280,15 @@ const PLANNER_SESSION: Session = {
   last_activity: "",
 };
 
+function foundationSessionStatus(items: Activity[] | undefined, live: boolean): SessionStatus {
+  if (live) return "running";
+  const last = [...(items ?? [])].reverse().find((item) => item.kind === "result");
+  if (!last) return "pending";
+  if (last.is_error) return "blocked";
+  if (["timeout", "max_turns", "task_budget_exhausted"].includes(last.metadata?.run_checkpoint?.reason ?? "")) return "exhausted";
+  return "done";
+}
+
 // LLM provider switches are task-level audit events rather than agent output. The
 // history endpoint has no "system" filter, so this fixed session is populated by
 // scanning the generic incremental activity endpoint and then tailed by task SSE.
@@ -294,6 +306,7 @@ const SYSTEM_SESSION: Session = {
 function keyForSession(s: Session): string {
   if (s.role === "mainagent") return `main:${s.seg ?? 0}`;
   if (s.role === "planner") return "plan";
+  if (s.role === "codeanalyst" || s.role === "threatmodeler") return s.role;
   if (s.role === "system") return "system";
   return `intent:${s.intent_id}`;
 }
@@ -483,7 +496,7 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
   );
 }
 
-export function SessionsTab({ taskId, canWrite = true }: { taskId: string; canWrite?: boolean }) {
+export function SessionsTab({ taskId, canWrite = true, mode }: { taskId: string; canWrite?: boolean; mode?: string }) {
   const approvalFocus = useApprovalFocus({ taskId });
   const [selectedSessionId, setActiveId] = React.useState(MAIN_ID);
   const focusSession = React.useMemo<Session | undefined>(() => {
@@ -494,6 +507,7 @@ export function SessionsTab({ taskId, canWrite = true }: { taskId: string; canWr
       return { ...MAIN_SESSION, id: mainSessionId(seg), seg, title: mainSessionTitle(seg), live: false };
     }
     if (source.session === "plan") return { ...PLANNER_SESSION, live: false };
+    if (source.session === "codeanalyst" || source.session === "threatmodeler") return { ...PLANNER_SESSION, id: `s-${source.session}`, role: source.session, title: source.session === "codeanalyst" ? "代码理解" : "威胁建模", live: false };
     if (source.session.startsWith("intent:")) {
       const id = source.session.slice(7);
       return {
@@ -1252,15 +1266,17 @@ export function SessionsTab({ taskId, canWrite = true }: { taskId: string; canWr
   );
 
   const sessions = React.useMemo(() => {
-    const items = [...mainSessions, { ...PLANNER_SESSION, live: plannerLive }, ...workerSessions, SYSTEM_SESSION];
+    const items = [...mainSessions, { ...PLANNER_SESSION, live: plannerLive }, ...(["codeanalyst", "threatmodeler"] as const).filter((role) => role !== "threatmodeler" || mode !== "code_audit").map((role): Session => ({ id: `s-${role}`, role, title: role === "codeanalyst" ? "代码理解 · CodeAnalyst" : "威胁建模 · ThreatModeler", status: foundationSessionStatus(store[role]?.items, recentLive(role)), live: recentLive(role), last_activity: "" })), ...workerSessions, SYSTEM_SESSION];
     const located = focusSession ?? retainedSession;
     if (located && !items.some((s) => s.id === located.id)) items.push(located);
     return items;
-  }, [mainSessions, workerSessions, plannerLive, focusSession, retainedSession]);
+  }, [mainSessions, workerSessions, plannerLive, focusSession, retainedSession, store, mode]);
 
   const grouped = {
     mainagent: sessions.filter((s) => s.role === "mainagent"),
     planner: sessions.filter((s) => s.role === "planner"),
+    codeanalyst: sessions.filter((s) => s.role === "codeanalyst"),
+    threatmodeler: sessions.filter((s) => s.role === "threatmodeler"),
     worker: sessions.filter((s) => s.role === "worker"),
     system: sessions.filter((s) => s.role === "system"),
   };
@@ -1274,7 +1290,7 @@ export function SessionsTab({ taskId, canWrite = true }: { taskId: string; canWr
         : null,
   );
   const isMain = active.role === "mainagent";
-  const isPlanner = active.role === "planner";
+  const isPlanner = active.role === "planner" || active.role === "codeanalyst" || active.role === "threatmodeler";
   const isSystem = active.role === "system";
   const activeKey = keyForSession(active);
   const activeState = store[activeKey];
@@ -1564,6 +1580,7 @@ export function SessionsTab({ taskId, canWrite = true }: { taskId: string; canWr
     if (!llmResolutions || session.inherited || session.role === "system") return undefined;
     if (session.role === "mainagent") return llmResolutions.mainagent;
     if (session.role === "planner") return llmResolutions.planner;
+    if (session.role === "codeanalyst" || session.role === "threatmodeler") return llmResolutions[session.role];
     return llmResolutions.worker;
   };
   const activeResolution = resolutionForSession(active);
@@ -1662,7 +1679,7 @@ export function SessionsTab({ taskId, canWrite = true }: { taskId: string; canWr
             )}
           >
             <div className="flex w-full flex-col gap-3 p-2">
-              {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
+              {(["mainagent", "codeanalyst", "threatmodeler", "planner", "system", "worker"] as const).map((role) => {
                 const items = grouped[role];
                 if (!items.length) return null;
                 const Meta = roleMeta[role];

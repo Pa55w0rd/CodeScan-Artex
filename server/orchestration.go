@@ -297,6 +297,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				llmIDs = []int64{*pin}
 			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
+				TaskMode:             "code_audit", // 此入口没有上传源码参数，只创建独立代码审计。
 				SourceTaskIDs:        sourceIDs,
 				LLMProfileIDs:        llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
@@ -495,6 +496,8 @@ func (s *Server) seedOrchestrationTools() {
 	s.upgradeReporterTriggerMessage() // 老库补迁移:让 reporter 回传 evidence_version(一次性)
 	s.seedFindingTrafficTools()       // 增加可选证据参数及只读证据工具，保留用户配置
 	s.seedFindingPacketTool()         // report_finding 增加可选 retest_packet（推演复测报文），保留用户配置
+	s.seedAuditCaseTool()             // 增加结构化证据链和 PoC 参数，保留用户配置
+	s.seedFoundationAgentTools()
 	s.backfillFindingPacketAssets()   // 老报文补上接口归属：一个漏洞可以有每个接口一份报文(一次性)
 	s.seedFindingWorkflowTools()
 	// 必须放在上面这些老迁移之后：它们会把 traffic_* 重新绑给 worker/reporter，

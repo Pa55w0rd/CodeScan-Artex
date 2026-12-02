@@ -116,6 +116,26 @@ func (s *Store) StageFindingsExport(ctx context.Context, findings []*db.DBFindin
 	return s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		var snapshots []db.TrafficEvidenceSnapshot
 		for _, f := range findings {
+			// Serialize the export snapshot with case/PoC imports on this finding.
+			var lockedID int64
+			if err := tx.QueryRowContext(ctx, `SELECT id FROM findings WHERE id=$1 FOR UPDATE`, f.ID).Scan(&lockedID); err != nil {
+				return err
+			}
+			var auditErr error
+			f.AuditRecords, auditErr = db.AuditHistoryTx(ctx, tx, 0, f.ID)
+			if auditErr != nil {
+				return auditErr
+			}
+			f.AuditReviews, auditErr = db.AuditReviewsTx(ctx, tx, f.ID)
+			if auditErr != nil {
+				return auditErr
+			}
+			if f.TaskID != nil {
+				f.ThreatModelRecords, auditErr = db.AuditHistoryTx(ctx, tx, *f.TaskID, 0)
+				if auditErr != nil {
+					return auditErr
+				}
+			}
 			list, err := db.FindingTrafficTx(tx, f.ID)
 			if err != nil {
 				return err

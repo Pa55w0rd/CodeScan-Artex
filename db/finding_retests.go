@@ -60,7 +60,7 @@ func (d *DB) ListActiveFindingRetests(ctx context.Context, scope FindingScope) (
 	conds, args = scope.apply(conds, args)
 	rows, err := d.QueryContext(ctx, `SELECT r.id, r.finding_id, r.conversation_id, r.status FROM finding_retests r
 	JOIN findings f ON f.id = r.finding_id
-	JOIN tasks t ON t.id = f.task_id
+	LEFT JOIN tasks t ON t.id = f.task_id
 	WHERE `+strings.Join(conds, " AND ")+` ORDER BY r.id`, args...)
 	if err != nil {
 		return nil, err
@@ -104,6 +104,8 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	 -- 复测报文（按接口一份，asset_id 标明它属于哪个接口；0=未指定接口）。
 	 -- 这是模型依据源码推演的复测用例、不是抓包证据，但复测 Agent 必须能看到它才能照着复现。
 	 'packets', COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY (p.asset_id > 0), p.asset_id) FROM finding_packets p WHERE p.finding_id=f.id), '[]'::jsonb),
+	 'audit_records', COALESCE((SELECT jsonb_agg(to_jsonb(ar) ORDER BY ar.revision) FROM audit_records ar WHERE ar.finding_id=f.id), '[]'::jsonb),
+	 'threat_model_records', COALESCE((SELECT jsonb_agg(to_jsonb(ar) ORDER BY ar.revision) FROM audit_records ar WHERE ar.task_id=f.task_id), '[]'::jsonb),
 	 'constraints', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM task_constraints c JOIN tasks t ON t.exploration_id=c.exploration_id WHERE t.id=f.task_id), '[]'::jsonb))
 	FROM findings f WHERE f.id=$1 FOR UPDATE OF f`, findingID).Scan(&title, &snapshot)
 	if err != nil {

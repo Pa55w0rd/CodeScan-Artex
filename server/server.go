@@ -152,6 +152,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
 	s.initSideQuestions()
+	s.engine.prepareGoals = s.ensureTaskGoals
 	// 把旧版「单账号 + 单一密码」迁移成第一个管理员账号（仅当还没有任何账号时）。
 	s.migrateLegacyAdmin()
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
@@ -161,11 +162,28 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// that router through Agent bindings and then the global provider, so adding a
 	// first chain to a running task takes effect on its very next LLM call.
 	s.engine.SetAuthoritativeAgentResolver(func(t *Task) (*agent.Planner, *agent.Worker) {
-		if !s.taskRuntimeAvailable(t, "planner", "worker") {
+		roles := []string{"planner", "worker"}
+		if t.TaskMode == "threat_modeling" {
+			roles = []string{"planner"}
+		}
+		if !s.taskRuntimeAvailable(t, roles...) {
 			return nil, nil
 		}
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
+	})
+	s.engine.SetPhaseAgentResolver(func(t *Task, role string) *agent.Planner {
+		if !s.taskRuntimeAvailable(t, role) {
+			return nil
+		}
+		bundle := s.agentsForTask(t)
+		if role == "codeanalyst" {
+			return bundle.codeanalyst
+		}
+		if role == "threatmodeler" {
+			return bundle.threatmodeler
+		}
+		return bundle.pl
 	})
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
@@ -222,8 +240,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg, s.dependencyToolSeeds()...) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
-		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
-		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
+		seedPrompts(m.pg)                                      // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
+		s.seedOrchestrationTools()                             // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -294,7 +312,7 @@ func (s *Server) restoreTaskRuntimes() {
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		if lifecycle.Status != "created" && !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -727,6 +745,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/task-archives/{id}", s.queueTaskArchiveDelete)
 	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
+	mux.HandleFunc("GET /api/tasks/{id}/llm-calls", s.taskLLMCalls)
 	mux.HandleFunc("GET /api/tasks/{id}/coverage-graph", s.taskCoverageGraph)
 	mux.HandleFunc("GET /api/tasks/{id}/asset-refs", s.taskAssetRefs)
 	mux.HandleFunc("POST /api/tasks/{id}/assets", s.attachTaskAssets)
@@ -799,6 +818,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/export", s.findingsExport)
 	s.registerFindingTraffic(mux)
 	s.registerFindingPacket(mux)
+	s.registerAudit(mux)
 	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
@@ -1160,7 +1180,7 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	}
 	// resume the engine for the opened task (idempotent — no-op if already running).
 	// 排队中的任务:仅设为活跃可查看,不启动引擎(维持并发上限,由 reconcile 补位)。
-	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
+	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued && t.lifecycleSnapshot().Status != "created" {
 		s.engine.Run(s.ctx, t)
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
@@ -1475,6 +1495,10 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// 重试参数【不】带进连接测试:测试有 30s 硬超时,把配置的重试次数/长间隔叠上去
 	// 只会让一个本来能用的端点测成"超时失败"。测试看的是"这个端点通不通",重试节奏
 	// 是跑起来之后的事。
+	if active := agent.EndpointActiveCalls(cfg.BaseURL); active > 0 {
+		writeJSON(w, 200, map[string]any{"ok": false, "busy": true, "active_requests": active, "error": fmt.Sprintf("该端点正在处理 %d 个模型请求；本次未发出连接测试，请在请求结束后重试。端点忙不能判定为连接失败。", active)})
+		return
+	}
 	lat, reply, err := agent.TestConnection(r.Context(), cfg)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
@@ -1499,6 +1523,7 @@ func truncateReply(s string) string {
 }
 
 type createTaskReq struct {
+	TaskMode             string   `json:"task_mode"`
 	Name                 string   `json:"name,omitempty"` // 可选任务名称;省略/空=未命名
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
@@ -1526,6 +1551,21 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	if req.TaskMode == "" {
+		req.TaskMode = "code_audit"
+	}
+	if req.TaskMode != "full_audit" && req.TaskMode != "code_audit" && req.TaskMode != "threat_modeling" {
+		writeErr(w, 400, "任务类型必须为完整审计、独立代码审计或独立威胁建模")
+		return
+	}
+	if (req.TaskMode == "full_audit" || req.TaskMode == "threat_modeling") && strings.TrimSpace(req.UploadID) == "" {
+		writeErr(w, 400, "完整审计和独立威胁建模任务需要先上传源码包")
+		return
+	}
+	if req.TaskMode == "threat_modeling" && req.SeedFirstIntent != nil && *req.SeedFirstIntent {
+		writeErr(w, 400, "独立威胁建模不支持直投审计意图")
 		return
 	}
 	me := currentUser(r)
@@ -1631,6 +1671,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled: req.CoverageEnabled,
+		TaskMode:        req.TaskMode,
 		InterceptRules:  interceptRules,
 		DepartmentID:    req.DepartmentID,
 		CreatedBy:       &me.ID,
@@ -2865,6 +2906,8 @@ func parseActivitySession(sess string) (db.ActivitySessionFilter, bool) {
 		return db.ActivitySessionFilter{Main: true, MainSeg: &seg}, true
 	case sess == "plan":
 		return db.ActivitySessionFilter{Worker: "planner"}, true
+	case sess == "codeanalyst" || sess == "threatmodeler":
+		return db.ActivitySessionFilter{Worker: sess}, true
 	case strings.HasPrefix(sess, "intent:"):
 		id, err := strconv.ParseInt(strings.TrimPrefix(sess, "intent:"), 10, 64)
 		if err != nil {
@@ -3225,6 +3268,8 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	flusher.Flush()
+	log.Printf("[activity/stream] task=%s connected since=%d", t.ID, since)
+	defer log.Printf("[activity/stream] task=%s disconnected", t.ID)
 
 	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)

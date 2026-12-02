@@ -48,7 +48,10 @@ install_docker(){
   info "拉取镜像并启动…"
   docker compose pull || true
   docker compose up -d
-  ok "启动完成 → http://localhost:7878"
+  local port="${CODESCAN_LOCAL_PORT:-}"
+  if [ -z "$port" ] && [ -f .env ]; then port="$(sed -n 's/^CODESCAN_LOCAL_PORT=//p' .env | tail -n 1 | tr -d '\r')"; fi
+  case "$port" in ''|*[!0-9]*) port=17878 ;; esac
+  ok "启动完成 → http://127.0.0.1:${port}"
   info "查看日志：docker compose logs -f artex"
 }
 

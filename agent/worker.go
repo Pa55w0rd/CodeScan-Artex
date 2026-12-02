@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -126,15 +127,15 @@ func (w *Worker) nonStreaming() bool { return w.nonStreamingFn != nil && w.nonSt
 // run so the settings toggle takes effect without rebuilding the agent.
 func (w *Worker) SetNoaEnabled(fn func() bool) { w.noaEnabledFn = fn }
 
-// SetMaxTokens wires a resolver for the per-reply output cap. nil/unset or 0 =
-// send no cap and let the endpoint decide. Read per run, like nonStreaming.
+// SetMaxTokens wires the profile limit, bounded by the role budget per run.
 func (w *Worker) SetMaxTokens(fn func() int) { w.maxTokensFn = fn }
 
 func (w *Worker) maxTokens() int {
-	if w.maxTokensFn == nil {
-		return 0
+	configured := 0
+	if w.maxTokensFn != nil {
+		configured = w.maxTokensFn()
 	}
-	return w.maxTokensFn()
+	return ReplyBudget("worker", configured, w.compactionWindow())
 }
 
 // SetConstraintInject wires a resolver deciding whether this task's operation
@@ -154,7 +155,7 @@ func (w *Worker) SetRunTimeout(run time.Duration) {
 // settleWrapUpPrompt is injected by the SDK settlement phase when a worker hits its
 // turn/time budget: stop probing, write back what was found, then end with a
 // plain-text one-liner (which becomes this run's displayed result).
-const settleWrapUpPrompt = "你即将因预算耗尽被终止。不要再运行任何命令/探测。请依次：(1) 把你上面已识别但还没写回的内容逐条写回——新资产用 insert_assets、探索结论/事实用 record_fact、确认漏洞用 report_finding；(2) **最后单独用一句话纯文本**总结你做了什么、得到哪些关键结论（这句会作为本次运行的结果展示，务必输出）。"
+const settleWrapUpPrompt = "本次主探索预算已用尽，进入有限收尾。不要再读码、扫描或维护 TodoWrite；不要重写已有事实。(1) 仅把已有证据支撑且尚未保存的增量批量写回：资产 insert_assets、事实 record_fact、漏洞 report_finding；覆盖账本草稿以文件路径和当前版本记入事实，交规划者用 save_audit_coverage 提交，绝不能用 save_finding_audit 代替。(2) 工具报错时最多修正一次，仍失败则说明阻塞，不要循环重试。(3) 最后必须输出纯文本：已完成的小批次、真实回执/文件、未完成项及下一步；不把拟定 PoC 或待办 completed 当作验证成功。没有新结果也直接总结。"
 
 func NewWorker(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int, extra ...actool.CoreTool) *Worker {
 	return &Worker{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, extraTools: extra}
@@ -363,6 +364,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
 	tsx.SetTaskID(taskID)
+	tsx.SetAuditWorkspace(w.workDir)
 	coverageEnabled := as == nil || as.CoverageEnabled(taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
 	if as != nil {
@@ -382,6 +384,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
+	batch, resumeAllowed, batchErr := w.beginAuditBatch(ctx, tsx, intent, tools)
+	if batchErr != nil {
+		return harness.ReasonHookStopped, WriteCounts{}, batchErr
+	}
 
 	// 意图是 worker 的【唯一职责、贯穿整个 run 的不变量】→ 连同启动指令、意图锚定的目标资产
 	// 原始数据一起放进 system prompt：system 每次 run 都重新拼一遍、绝不会被 compaction 压掉，
@@ -424,12 +430,22 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
-	settle := wrapupSettlement("worker", []string{"Bash"})
+	settleDisabled := []string{"Bash", "TodoWrite", "Read", "Grep", "Glob", "LS", "navigate_source"}
+	settle := wrapupSettlement("worker", settleDisabled)
 	if tc.DeadlineUnix > 0 {
-		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
+		settle = wrapupSettlementForTask("worker", settleDisabled, clamped)
 	}
+	todos := actool.NewTodoStore()
+	var resumeCheckpoint string
+	if ts != nil && resumeAllowed {
+		if raw, err := ts.WorkerRunCheckpoint(intent.ID); err == nil {
+			resumeCheckpoint = restoreRunCheckpoint(raw, todos)
+		}
+	}
+	progress := newRunProgress(w.prov, maxDur, todos, tsx.Writes)
+	progress.settleTurns = settle.MaxTurns
 	opts := agentcore.Options{
-		Provider:        w.prov,
+		Provider:        progress,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           tools,
@@ -454,8 +470,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		BashEnv:               nil, // 无 Bash 工具，不再注入出口环境变量
 		WorkingDir:            runDir,
 		MaxTurns:              w.maxTurns, // 0 = unlimited (configurable in agent management)
-		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
-		// 距 deadline 剩余),让本 run 在任务到点时自然进收尾(见 taskclock.go)。
+		// 主探索墙钟预算可中断工具；模型输出尾部与有限收尾另计。0 = 不限。
+		// 有任务 deadline 时夹逼到更早的上限。
 		MaxDuration: maxDur,
 		// 命中预算(轮次 OR 时长)→ SDK 跑一轮收尾(隐藏 Bash),把已识别的写回,避免烂尾。
 		// clamped(被任务 deadline 夹逼)时用 PromptByReason:因超时=任务到点→任务超时词,
@@ -465,9 +481,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// full output preserved on disk. 截断上限用 SDK 默认(30000 字符)。
 		ToolOutputDir: cmdOutDir(runDir),
 		Compaction:    compactionConfig(w.compactionWindow()), // long tool-heavy runs stay within the window
-		Todos:         actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
+		Todos:         todos,                                  // 待办随宿主断点保存，仍不是审计事实
 		NonStreaming:  w.nonStreaming(),                       // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:     w.maxTokens(),                          // 0 = 不发上限,由服务端默认值决定
+		MaxTokens:     w.maxTokens(),                          // 按阶段与profile较小预算限制输出
 	}
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
@@ -475,6 +491,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if w.tx != nil { // persist raw LLM conversation; one file per worked intent
 		opts.Transcript = w.tx
 		opts.SessionID = WorkerSessionID(ts.ID(), intent.ID)
+		if batch != nil {
+			opts.SessionID += "-b" + batch.BindingHash[:16]
+		}
 	}
 	intentID := intent.ID
 	emitWrap := func(r db.Activity) {
@@ -493,6 +512,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 
 	// 实验功能:开启后由 noa 接管上下文压缩(归档集中在 <workDir>/noa/<SessionID> 下,持久)。
 	noaSession := WorkerSessionID(ts.ID(), intent.ID)
+	if batch != nil {
+		noaSession = opts.SessionID
+	}
 	enableNoa(&opts, w.noaEnabledFn, w.workDir, noaSession, noaWarn(noaSession))
 	ctx = attachSideCapture(ctx, &opts)
 	s := agentcore.NewSession(opts)
@@ -505,6 +527,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	alreadyRecorded := false
 	if w.tx != nil {
 		_ = s.Resume(opts.SessionID)
+		if resumeCheckpoint == "" {
+			resumeCheckpoint = restoreLegacyTodos(s.Messages(), todos)
+		}
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
@@ -524,6 +549,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				"\n\n请优先执行这条人工输入。"
 		}
 	}
+	input += resumeCheckpoint
+	if batch != nil {
+		input += fmt.Sprintf("\n\n【宿主版本化批次】批次=%s，尝试=%d，源码SHA256=%s。finished只表示本次执行结束，不等于语义覆盖。", batch.ID, batch.Attempt, batch.SourceHash)
+		if !resumeAllowed {
+			input += "源码、配置或意图版本没有连续匹配，已隔离旧会话；旧材料只作待复核线索，先核验当前源码再引用。"
+		}
+	}
 
 	// Budgets + settlement are owned by the SDK (MaxTurns/MaxDuration + Settlement):
 	// on hit it runs a wrap-up turn and finishes with ReasonMaxTurns/ReasonTimeout.
@@ -531,6 +563,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// enters the wrap-up phase on the live ctx, so a run whose tool overran the budget
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
-	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
+	_, reason, err := captureRunSessionObserved(ctx, s, input, emitWrap, progress)
+	if batchErr := w.finishWorkerBatch(ctx, tsx, batch, intent, tools, reason, tsx.Writes(), err); batchErr != nil {
+		emitWrap(db.Activity{Kind: "text", IsError: true, Summary: "宿主批次核验未通过，材料保留待复核", Detail: batchErr.Error()})
+		err = errors.Join(err, batchErr)
+	}
 	return reason, tsx.Writes(), err
 }

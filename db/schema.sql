@@ -562,6 +562,20 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS active_llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_chain_revision BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+-- Host-owned bootstrap receipt. An original-goal fallback is not a successful
+-- model decomposition; retries and server restarts must retain that distinction.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS goal_decomposition JSONB NOT NULL DEFAULT '{}';
+-- Existing tasks retain their workflow. New tasks may select full or standalone audits.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_mode TEXT NOT NULL DEFAULT 'legacy_audit'
+    CONSTRAINT tasks_task_mode_check CHECK (task_mode IN ('legacy_audit','full_audit','code_audit','threat_modeling'));
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='tasks'::regclass
+        AND conname='tasks_task_mode_check' AND pg_get_constraintdef(oid) LIKE '%full_audit%') THEN
+        ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_task_mode_check;
+        ALTER TABLE tasks ADD CONSTRAINT tasks_task_mode_check
+            CHECK (task_mode IN ('legacy_audit','full_audit','code_audit','threat_modeling'));
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category_id, created_at DESC)
     WHERE deleted_at IS NULL AND category_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_pinned ON tasks(pinned_at DESC)
@@ -790,8 +804,14 @@ CREATE TABLE IF NOT EXISTS agents (
     trigger_max_parallel INTEGER NOT NULL DEFAULT 5,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT agents_role_ck CHECK (role IN ('goals','main','planner','worker','assistant'))
+    CONSTRAINT agents_role_ck CHECK (role IN ('goals','main','planner','worker','assistant','codeanalyst','threatmodeler'))
 );
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='agents'::regclass AND conname='agents_role_ck' AND pg_get_constraintdef(oid) NOT LIKE '%codeanalyst%') THEN
+        ALTER TABLE agents DROP CONSTRAINT agents_role_ck;
+        ALTER TABLE agents ADD CONSTRAINT agents_role_ck CHECK (role IN ('goals','main','planner','worker','assistant','codeanalyst','threatmodeler'));
+    END IF;
+END $$;
 -- 加列迁移(已发版,旧库升级补列;新库 CREATE 已含。迁移不带 CHECK:旧库存量安全 + 后端写入白名单兜底)。
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_run_mode     TEXT    NOT NULL DEFAULT 'serial';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS trigger_merge_mode   TEXT    NOT NULL DEFAULT 'all';
@@ -1187,6 +1207,41 @@ CREATE INDEX IF NOT EXISTS idx_finding_traffic_snapshot ON finding_traffic_bindi
 -- 一个漏洞 × 一个接口一行：报文的目标（Host、路径、参数）是**接口**的属性，不是
 -- 缺陷的属性。同一个缺陷在 20 个接口上可达时，需要 20 份报文各绑定一个接口——
 -- 报文里写死的是具体 Host/路径，一份报文不可能覆盖两个接口。重写即 upsert 并递增 revision。
+-- 结构化威胁模型、漏洞证据与操作员签名 PoC 观测共用追加式溯源账本。
+-- 同一任务/漏洞的版本通过父行锁串行分配；旧版本不覆盖。
+CREATE TABLE IF NOT EXISTS audit_records (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT REFERENCES tasks(id) ON DELETE CASCADE,
+    finding_id BIGINT REFERENCES findings(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('threat_model','coverage_ledger','code_map','finding_case','poc_execution')),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    document JSONB NOT NULL,
+    content_hash TEXT NOT NULL,
+    previous_hash TEXT NOT NULL DEFAULT '',
+    event_hash TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    CHECK ((task_id IS NOT NULL AND finding_id IS NULL AND kind IN ('threat_model','coverage_ledger','code_map')) OR
+           (task_id IS NULL AND finding_id IS NOT NULL AND kind IN ('finding_case','poc_execution')))
+);
+-- Add the task coverage family without rewriting existing evidence or history.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='audit_records'::regclass
+               AND conname='audit_records_kind_check' AND pg_get_constraintdef(oid) NOT LIKE '%code_map%') THEN
+        ALTER TABLE audit_records DROP CONSTRAINT audit_records_kind_check;
+        ALTER TABLE audit_records ADD CONSTRAINT audit_records_kind_check CHECK (kind IN ('threat_model','coverage_ledger','code_map','finding_case','poc_execution'));
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='audit_records'::regclass
+               AND conname='audit_records_check' AND pg_get_constraintdef(oid) NOT LIKE '%code_map%') THEN
+        ALTER TABLE audit_records DROP CONSTRAINT audit_records_check;
+        ALTER TABLE audit_records ADD CONSTRAINT audit_records_check CHECK (
+            (task_id IS NOT NULL AND finding_id IS NULL AND kind IN ('threat_model','coverage_ledger','code_map')) OR
+            (task_id IS NULL AND finding_id IS NOT NULL AND kind IN ('finding_case','poc_execution')));
+    END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_task_revision ON audit_records(task_id,revision) WHERE task_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_finding_revision ON audit_records(finding_id,revision) WHERE finding_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS finding_packets (
     finding_id     BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
     -- 这份报文对应哪个接口资产（assets.id，且该行 type='endpoint'）。
@@ -1568,6 +1623,44 @@ CREATE TABLE IF NOT EXISTS task_dependencies (
 );
 CREATE INDEX IF NOT EXISTS idx_task_dependencies_task
     ON task_dependencies(task_id, group_id, artifact_id, version);
+
+-- Optional task-wide admission policy. Counters survive worker/process restarts;
+-- existing tasks have no policy until an operator explicitly configures one.
+CREATE TABLE IF NOT EXISTS task_runtime_budgets (
+    task_id BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL DEFAULT 1,
+    max_calls BIGINT NOT NULL DEFAULT 0 CHECK (max_calls>=0),
+    max_tokens BIGINT NOT NULL DEFAULT 0 CHECK (max_tokens>=0),
+    initial_calls BIGINT NOT NULL DEFAULT 0,
+    initial_tokens BIGINT NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS task_budget_calls (
+    id TEXT PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES task_runtime_budgets(task_id) ON DELETE CASCADE,
+    charged_tokens BIGINT NOT NULL CHECK (charged_tokens>=0),
+    settled BOOLEAN NOT NULL DEFAULT false,
+    usage_known BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_budget_calls_task ON task_budget_calls(task_id);
+
+-- One host receipt per worker attempt, not a semantic coverage assertion.
+CREATE TABLE IF NOT EXISTS audit_run_batches (
+    id TEXT PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id BIGINT NOT NULL REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+    binding_hash TEXT NOT NULL,
+    source_hash TEXT NOT NULL,
+    config_hash TEXT NOT NULL,
+    attempt INTEGER NOT NULL CHECK (attempt>0),
+    state TEXT NOT NULL CHECK (state IN ('running','finished','interrupted','exhausted','blocked')),
+    terminal_reason TEXT NOT NULL DEFAULT '',
+    writes JSONB NOT NULL DEFAULT '{}',
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at TIMESTAMPTZ,
+    UNIQUE(task_id,intent_id,binding_hash,attempt)
+);
+CREATE INDEX IF NOT EXISTS idx_audit_run_batches_task ON audit_run_batches(task_id,started_at DESC);
 DROP TRIGGER IF EXISTS trg_task_dependencies_upd ON task_dependencies;
 CREATE TRIGGER trg_task_dependencies_upd BEFORE UPDATE ON task_dependencies
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

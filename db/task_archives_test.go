@@ -182,7 +182,7 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	skillName := fmt.Sprintf("archive-skill-%d", task.ID)
 	toolName := fmt.Sprintf("archive-tool-%d", task.ID)
 	vulnclass := fmt.Sprintf("archive-vuln-%d", task.ID)
-	if err := d.InsertLLMUsage(&LLMUsage{TaskID: fmt.Sprint(task.ID), ExplorationID: task.ExplorationID, Worker: "worker", Model: "test", ProfileName: profileName, InputTokens: 11, OutputTokens: 7}); err != nil {
+	if err := d.InsertLLMUsage(&LLMUsage{LLMCallMetrics: testLLMCallMetrics(), TaskID: fmt.Sprint(task.ID), ExplorationID: task.ExplorationID, Worker: "worker", Model: "test", ProfileName: profileName, InputTokens: 11, OutputTokens: 7}); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.InsertSkillUsage(&SkillUsage{Skill: skillName, AgentKey: "worker", TaskID: task.ID, ExplorationID: task.ExplorationID, Found: true}); err != nil {
@@ -192,7 +192,8 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 		t.Fatal(err)
 	}
 	if err := d.InsertLLMRecord(&LLMRecord{
-		TaskID: fmt.Sprint(task.ID), Model: "archive-model", SessionID: "archive-session",
+		LLMCallMetrics: testLLMCallMetrics(),
+		TaskID:         fmt.Sprint(task.ID), Model: "archive-model", SessionID: "archive-session",
 		Status: "ok", RawRequest: strings.Repeat("request", 1024), RawResponse: strings.Repeat("response", 1024),
 	}); err != nil {
 		t.Fatal(err)
@@ -304,6 +305,12 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	}
 	if restoredRawRequest != strings.Repeat("request", 1024) || restoredRawResponse != strings.Repeat("response", 1024) {
 		t.Fatal("restored streamed LLM record body was truncated")
+	}
+	for _, table := range []string{"llm_usage", "llm_records"} {
+		var kept bool
+		if err := d.QueryRow(`SELECT timing_mode='streaming' AND first_token_at='2026-10-30T04:00:02Z' AND ttft_ms=2000 AND decode_ms=4000 AND prefill_tokens_per_second=4000 AND decode_tokens_per_second=10 FROM `+table+` WHERE task_id=$1`, fmt.Sprint(task.ID)).Scan(&kept); err != nil || !kept {
+			t.Fatal("archive lost per-call performance", table, err)
+		}
 	}
 	var restoredCompanyID *int64
 	var restoredStatus, restoredError string

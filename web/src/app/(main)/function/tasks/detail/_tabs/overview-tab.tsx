@@ -21,6 +21,9 @@ import {
 } from "lucide-react";
 
 import { PermissionBadge, PERMISSION_OPTIONS } from "@/components/permission-badge";
+import { ModelRequestTimeline } from "@/components/model-request-timeline";
+import { CodeUnderstandingPanel } from "@/components/code-understanding-panel";
+import { AuditRuntimePanel } from "@/components/audit-runtime-panel";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -39,6 +42,7 @@ import type {
   Task,
   TaskConstraint,
   TaskGoal,
+  GoalDecomposition,
   TaskNode,
   TaskScopeRow,
 } from "@/lib/types";
@@ -168,6 +172,7 @@ export function OverviewTab({ taskId, canWrite = true }: { taskId: string; canWr
   const [modelTokens, setModelTokens] = React.useState<ModelTokenStat[]>([]);
   // 目标管理：目标列表 + 新增表单 + 行内编辑状态。
   const [goals, setGoals] = React.useState<TaskGoal[]>([]);
+  const [decomposition, setDecomposition] = React.useState<GoalDecomposition>();
   const [goalText, setGoalText] = React.useState("");
   const [goalVuln, setGoalVuln] = React.useState("");
   const [goalBusy, setGoalBusy] = React.useState(false);
@@ -247,6 +252,7 @@ export function OverviewTab({ taskId, canWrite = true }: { taskId: string; canWr
     try {
       const resp = await api.taskGoals(taskId);
       setGoals(resp.goals);
+      setDecomposition(resp.decomposition);
     } catch {
       // 忽略：瞬时错误，下次轮询重试
     }
@@ -546,6 +552,22 @@ export function OverviewTab({ taskId, canWrite = true }: { taskId: string; canWr
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           {/* 新增表单 */}
+          {decomposition?.state && (
+            <div role="status" className={cn("rounded-md border px-3 py-2 text-sm", decomposition.state === "retry_wait" || decomposition.state === "pending" ? "border-amber-500/40 bg-amber-500/5" : "bg-muted/40")}>
+              <span className="font-medium">
+                {{ pending: "目标拆解待补做", running: "正在拆解目标", retry_wait: "目标拆解失败，等待重试", completed: "目标拆解已完成", not_required: "沿用已准备的目标或人工直投" }[decomposition.state]}
+              </span>
+              {decomposition.attempts > 0 && <span> · 已尝试 {decomposition.attempts} 次</span>}
+              {decomposition.last_error && <p className="mt-1 text-muted-foreground">{decomposition.last_error}</p>}
+              {(decomposition.state === "pending" || decomposition.state === "retry_wait") && (
+                <p className="mt-1 text-muted-foreground">
+                  原始要求已保留，尚未视为拆解成功。任务运行时会自动补做，完成后继续规划与审计。
+                  {decomposition.next_retry_at && !decomposition.next_retry_at.startsWith("0001-") && ` 下次重试：${new Date(decomposition.next_retry_at).toLocaleString("zh-CN")}`}
+                </p>
+              )}
+              {decomposition.state === "completed" && decomposition.fallback_goal_id && <p className="mt-1 text-muted-foreground">保留原始总目标及已有进度，补充的子目标独立验收。</p>}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Input
               className="h-7 min-w-56 flex-1 text-sm"
@@ -834,7 +856,7 @@ export function OverviewTab({ taskId, canWrite = true }: { taskId: string; canWr
           </CardContent>
         </Card>
       )}
-      {/* LLM Token 用量：按模型分组，数据来自 llm_records（需开启 LLM 录制）。 */}
+      {/* 模型计量与逐次请求：来自常开的轻量账本，无需原文录制。 */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
@@ -903,6 +925,9 @@ export function OverviewTab({ taskId, canWrite = true }: { taskId: string; canWr
           ) : (
             <p className="text-muted-foreground text-sm">暂无 LLM 用量（任务尚未产生调用，或记录仍在写入）。</p>
           )}
+          <ModelRequestTimeline taskId={taskId} />
+          {task?.source_path && <CodeUnderstandingPanel taskId={taskId} mode={task.task_mode} />}
+          <AuditRuntimePanel taskId={taskId} canEdit={canWrite && !!task && (task.status !== "running" || !!task.paused)} />
         </CardContent>
       </Card>
       {/* 测试范围：本任务要测的接口（方法 + URL + 所需权限）。旧的域名类授权范围仍计入

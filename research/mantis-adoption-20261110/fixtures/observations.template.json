@@ -1,0 +1,45 @@
+{
+  "schema_version": "audit-effect-observations/v1",
+  "run_mode": "scoring_contract_test",
+  "source_sha256": "15d1b2b7308068ad5245b02a9241bb37621ca2e3e99767693fceabd23cc7669c",
+  "model_id": "",
+  "config_fingerprint": "",
+  "reviewer": "",
+  "cases": [
+    {
+      "id": "case01",
+      "verdict": "unknown",
+      "review_evidence": ""
+    },
+    {
+      "id": "case02",
+      "verdict": "unknown",
+      "review_evidence": ""
+    },
+    {
+      "id": "case03",
+      "verdict": "unknown",
+      "review_evidence": ""
+    },
+    {
+      "id": "case04",
+      "verdict": "unknown",
+      "review_evidence": ""
+    },
+    {
+      "id": "case05",
+      "verdict": "unknown",
+      "review_evidence": ""
+    },
+    {
+      "id": "case06",
+      "verdict": "unknown",
+      "review_evidence": ""
+    }
+  ],
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "elapsed_ms": 0
+  }
+}

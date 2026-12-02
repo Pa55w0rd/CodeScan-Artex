@@ -39,6 +39,7 @@ import type {
   UserAccount,
 } from "../types";
 import * as D from "./data";
+import { mockModelRequestCalls } from "./model-request-calls";
 
 const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
@@ -1273,6 +1274,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       category_name: category?.name,
       description: String(b.description ?? "新任务"),
       goal: String(b.goal ?? ""),
+      task_mode:
+        b.task_mode === "threat_modeling"
+          ? "threat_modeling"
+          : b.task_mode === "code_audit"
+            ? "code_audit"
+            : "full_audit",
+      source_path: b.upload_id ? `tasks/${id}/source` : "",
       status: "created",
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
@@ -1603,6 +1611,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── 覆盖度 / 覆盖图 / 资产关联（任务维度）──
   if (seg[0] === "tasks" && seg[2] === "coverage" && seg.length === 3) return D.coverage;
+  if (seg[0] === "tasks" && seg[2] === "llm-calls" && seg.length === 3 && m === "GET") {
+    const page = Math.max(0, Number(q.get("page") ?? 0) || 0);
+    const size = Math.min(100, Math.max(1, Number(q.get("size") ?? 20) || 20));
+    const calls = mockModelRequestCalls;
+    return { calls: calls.slice(page * size, (page + 1) * size), total: calls.length, page, size };
+  }
   if (seg[0] === "tasks" && seg[2] === "coverage-graph") return D.coverageGraph;
   if (seg[0] === "tasks" && seg[2] === "asset-refs") return D.assetRefsFor(Number(q.get("asset_id") ?? 0));
 

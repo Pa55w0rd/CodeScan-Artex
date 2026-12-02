@@ -29,6 +29,16 @@ func newAdmissionTestServer(m *Manager, available func(*Task) bool) *Server {
 	return &Server{m: m, engine: e, ctx: ctx, chatBusy: map[string]bool{}, chatCancel: map[string]context.CancelCauseFunc{}}
 }
 
+// Capacity fixtures represent tasks explicitly admitted earlier, rather than
+// freshly-created tasks that have never requested an execution slot.
+func createAdmittedTaskFixture(m *Manager, description, goal string) (*Task, error) {
+	task, err := m.CreateTask(description, goal, nil, 0, 0)
+	if err == nil {
+		err = m.SetTaskStatus(task.ID, "running")
+	}
+	return task, err
+}
+
 func restoreConcurrencySetting(t *testing.T, m *Manager) func() {
 	t.Helper()
 	enabled, limit := m.ConcurrencyLimit()
@@ -62,7 +72,7 @@ func TestAdmitAlreadyRunningTaskDoesNotQueueAfterLimitDecrease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder, err := m.CreateTask("other admitted task", "occupy lowered limit", nil, 0, 0)
+	holder, err := createAdmittedTaskFixture(m, "other admitted task", "occupy lowered limit")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +147,7 @@ func TestAdmitKeepsQueuedBootstrapMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	holder, err := m.CreateTask("queue holder", "occupy slot", nil, 0, 0)
+	holder, err := createAdmittedTaskFixture(m, "queue holder", "occupy slot")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +185,7 @@ func TestTerminalTaskQueuedByAdmissionKeepsExecutionBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	holder, err := m.CreateTask("slot holder", "hold", nil, 0, 0)
+	holder, err := createAdmittedTaskFixture(m, "slot holder", "hold")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +233,7 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	holder, err := m.CreateTask("timeout revival holder", "occupy slot", nil, 0, 0)
+	holder, err := createAdmittedTaskFixture(m, "timeout revival holder", "occupy slot")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +319,7 @@ func TestQueuedTaskCanPauseAndResumeAtFIFOTail(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	holder, err := m.CreateTask("slot holder", "hold", nil, 0, 0)
+	holder, err := createAdmittedTaskFixture(m, "slot holder", "hold")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +369,7 @@ func TestReadyFIFOIsAdmittedBeforeNewTask(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	holder, err := m.CreateTask("slot holder", "hold", nil, 0, 0)
+	holder, err := createAdmittedTaskFixture(m, "slot holder", "hold")
 	if err != nil {
 		t.Fatal(err)
 	}

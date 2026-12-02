@@ -10,11 +10,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/audit"
 )
 
 // DBFinding is a row in the standalone findings table. It persists across task
 // deletion unless the caller explicitly requests related finding cleanup.
 type DBFinding struct {
+	AuditRecords          []audit.Record // populated for export, not list queries
+	ThreatModelRecords    []audit.Record
+	AuditReviews          []json.RawMessage
 	TrafficCount          int
 	EvidenceVersion       int64
 	ReportEvidenceVersion int64

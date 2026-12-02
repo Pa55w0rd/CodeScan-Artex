@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/audit"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
@@ -20,6 +21,8 @@ import (
 )
 
 type taskAgentBundle struct {
+	codeanalyst    *agent.Planner
+	threatmodeler  *agent.Planner
 	runtime        *taskLLMRuntime // goal decomposition runtime
 	plannerRuntime *taskLLMRuntime
 	workerRuntime  *taskLLMRuntime
@@ -182,10 +185,18 @@ func (r *taskLLMRuntime) nonStreaming() bool {
 }
 
 // maxTokens returns the currently-active source's per-reply output cap.
-// Unresolvable → 0, i.e. send no cap, matching the pre-setting behaviour.
+// Unresolvable → 0; the consuming agent applies its role default budget.
 func (r *taskLLMRuntime) maxTokens() int {
 	cfg, _ := r.activeCfg() // 未解析出配置时是零值 0
 	return cfg.MaxTokens
+}
+
+// Credentials are excluded; this fingerprint invalidates worker conversations
+// when the selected model/endpoint/generation settings change.
+func (r *taskLLMRuntime) AuditConfigFingerprint() string {
+	cfg, _ := r.activeCfg()
+	cfg.APIKey = ""
+	return audit.Digest(cfg)
 }
 
 func parseTaskID(id string) (int64, error) {
@@ -576,6 +587,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
 	pl.SetMaxTokens(plannerRuntime.maxTokens)
+	pl.SetRunTimeout(time.Duration(s.agentRunSeconds("planner")) * time.Second)
 	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
@@ -595,7 +607,21 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work：人对运行中 work 实时纠偏
+	specialist := func(key string) *agent.Planner {
+		runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: key}
+		runner := agent.NewPlanner(runtime, "task-router", s.m.dir, tx, runtime.CompactionWindow(), s.agentMaxTurns(key))
+		runner.SetRole(key)
+		runner.SetFindingRecorder(s.evidenceStore())
+		runner.SetCompactionWindowResolver(runtime.CompactionWindow)
+		runner.SetNonStreaming(runtime.nonStreaming)
+		runner.SetMaxTokens(runtime.maxTokens)
+		runner.SetRunTimeout(time.Duration(s.agentRunSeconds(key)) * time.Second)
+		runner.SetNoaEnabled(s.m.NoaCompactionEnabled)
+		runner.SetConstraintInject(s.constraintInjectPlanner)
+		return runner
+	}
 	bundle := &taskAgentBundle{
+		codeanalyst: specialist("codeanalyst"), threatmodeler: specialist("threatmodeler"),
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main,
 	}

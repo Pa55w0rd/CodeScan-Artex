@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -70,15 +72,53 @@ const goalsScopeTail = `
 先用 add_task_scope 登记范围（如有），再调用 set_goals 提交目标。`
 
 // GoalSpec is one decomposed objective.
-type GoalSpec struct {
-	Text      string `json:"text"`
-	VulnClass string `json:"vulnclass,omitempty"`
+type GoalSpec = db.DecomposedGoal
+
+type GoalDecompositionResult struct {
+	Goals  []GoalSpec
+	Reason harness.TerminalReason
+	Err    error
 }
 
-// DecomposeGoals asks the LLM to break a code-audit task goal into discrete,
-// independently-verifiable objectives (each becomes a goal node). Returns nil if
-// no provider is configured or the call yields nothing — the caller then falls
-// back to a rule-based split so goal nodes always exist.
+// The decomposer stages goals for the host's atomic receipt. A failed final
+// model call must not leave half a decomposition that a retry mistakes for done.
+type stagedGoalsTool struct {
+	actool.CoreTool
+	mu    sync.Mutex
+	goals []GoalSpec
+}
+
+func (t *stagedGoalsTool) Description() string {
+	return t.CoreTool.Description() + "\n目标先暂存，本轮正常结束后由宿主一次性提交；本工具回执不含真实节点 ID。"
+}
+
+func (t *stagedGoalsTool) Call(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+	var a struct {
+		Goals []GoalSpec `json:"goals"`
+		GoalSpec
+	}
+	if err := json.Unmarshal(in, &a); err != nil {
+		return actool.Errorf("目标参数必须为完整 JSON"), nil
+	}
+	items := a.Goals
+	if len(items) == 0 {
+		items = []GoalSpec{a.GoalSpec}
+	}
+	for i := range items {
+		items[i].Text = strings.TrimSpace(items[i].Text)
+		if items[i].Text == "" {
+			return actool.Errorf("每个目标的 text 均不能为空；本批未提交"), nil
+		}
+	}
+	t.mu.Lock()
+	t.goals = append(t.goals, items...)
+	t.mu.Unlock()
+	return actool.Text(fmt.Sprintf("已暂存 %d 个目标；本轮正常结束后由宿主原子保存，保留原始要求。", len(items))), nil
+}
+
+// DecomposeGoals asks the LLM for discrete, independently-verifiable objectives.
+// It returns only this completed attempt's staged submissions. The host persists
+// them together with its bootstrap receipt; nil means decomposition is pending.
 //
 // prov is supplied by the caller (rather than built here from a Config) so goal
 // decomposition rides the SAME provider instance as the rest of the engine — it
@@ -95,10 +135,8 @@ type GoalSpec struct {
 // as + taskID 非空/为正时接上 add_task_scope：让拆解器能把它从目标/描述里抽出的
 // 审计范围（代码仓库/模块）当场登记进本任务的 scope。
 //
-// ts is the task's exploration store: set_goals writes the decomposed goal nodes
-// straight into it (the same managed tool the main agent uses to add goals at
-// runtime). The returned specs are read back from the store so callers can emit
-// per-goal activity and detect the "LLM produced nothing" case for their fallback.
+// ts is used for constraint extraction and provenance. Goal submissions are
+// staged, so a cancelled or failed model call cannot leave a partial goal list.
 func DecomposeGoals(ctx context.Context, prov llm.Provider, dataDir, goalText, desc string, as *db.AssetStore, ts *db.ExplorationStore, taskID int64, emit func(db.Activity)) []GoalSpec {
 	if prov == nil {
 		return nil
@@ -111,8 +149,14 @@ func DecomposeGoals(ctx context.Context, prov llm.Provider, dataDir, goalText, d
 // letting the caller own provider selection/failover. maxTokens is the profile's
 // per-reply output cap (0 = send none).
 func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir, goalText, desc string, as *db.AssetStore, ts *db.ExplorationStore, taskID int64, nonStreaming bool, maxTokens int, emit func(db.Activity)) []GoalSpec {
+	return DecomposeGoalsAttempt(ctx, prov, dataDir, goalText, desc, as, ts, taskID, nonStreaming, maxTokens, emit).Goals
+}
+
+// DecomposeGoalsAttempt returns only the goals explicitly submitted in THIS
+// successful run. Existing raw/system/modeling goals never count as its output.
+func DecomposeGoalsAttempt(ctx context.Context, prov llm.Provider, dataDir, goalText, desc string, as *db.AssetStore, ts *db.ExplorationStore, taskID int64, nonStreaming bool, maxTokens int, emit func(db.Activity)) GoalDecompositionResult {
 	if prov == nil {
-		return nil
+		return GoalDecompositionResult{Err: fmt.Errorf("未配置目标拆解模型")}
 	}
 	// 目标拆解是一次性调用：不挂 transcript store，所以 agentcore 不会往 ctx 上挂
 	// session id（它只在有 writer 时才挂，见 agentcore.Prompt）。而按 session-id 头
@@ -133,7 +177,8 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
 	// set_constraints 始终可用(不依赖 asset store):正文已含「先抽操作约束再拆目标」这步
 	// (可在 agent 编辑页改措辞),这里只需接上工具。
-	tools := []actool.CoreTool{tsx.setGoals(), tsx.setConstraints()}
+	submission := &stagedGoalsTool{CoreTool: tsx.setGoals()}
+	tools := []actool.CoreTool{submission, tsx.setConstraints()}
 	// Wire add_task_scope only when we have a real asset store + task to write to.
 	// The scope-extraction tail is appended in lockstep so the prompt never asks for
 	// a tool that isn't present.
@@ -153,7 +198,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 			emit(r)
 		}
 	}
-	captureRun(ctx, agentcore.Options{
+	_, reason, err := captureRun(ctx, agentcore.Options{
 		Provider:               prov,
 		SystemPrompt:           []string{sys},
 		Tools:                  tools,
@@ -162,24 +207,13 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		// 3 步(抽约束 → 登记范围 → 拆目标)各需一次工具调用,给足回合避免收尾前漏调 set_goals。
 		MaxTurns:     8,
 		NonStreaming: nonStreaming, // 该 profile 选非流式时走 Provider.Complete
-		MaxTokens:    maxTokens,    // 0 = 不发上限,由服务端默认值决定
+		MaxTokens:    ReplyBudget("goals", maxTokens, 0),
 	}, userMsg, captureEmit)
-	// set_goals persisted the goals directly; read them back so the caller sees what
-	// was written (empty slice ⇒ the LLM produced nothing ⇒ caller falls back).
-	if ts == nil {
-		return nil
+	result := GoalDecompositionResult{Reason: reason, Err: err}
+	if err == nil && ctx.Err() == nil && reason == harness.ReasonCompleted {
+		submission.mu.Lock()
+		result.Goals = append([]GoalSpec{}, submission.goals...)
+		submission.mu.Unlock()
 	}
-	nodes, _ := ts.ListByKind(db.KindGoal, 10000)
-	var out []GoalSpec
-	for _, n := range nodes {
-		var p struct {
-			Text      string `json:"text"`
-			VulnClass string `json:"vulnclass"`
-		}
-		_ = json.Unmarshal(n.Payload, &p)
-		if strings.TrimSpace(p.Text) != "" {
-			out = append(out, GoalSpec{Text: p.Text, VulnClass: p.VulnClass})
-		}
-	}
-	return out
+	return result
 }

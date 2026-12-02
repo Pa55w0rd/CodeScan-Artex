@@ -1,0 +1,323 @@
+{
+  "schema_version": "artex-audit/v1",
+  "source_revision": "local-demo-v1",
+  "threat_model_hash": "73ebf321b02f17f68c190bca1dac51c055aaed740f2d72d4d9fb16adb007dab0",
+  "threat_model": {
+    "schema_version": "artex-audit/v1",
+    "scope": "仅本地路径穿越样例；不覆盖其他服务或生产环境",
+    "source_revision": "local-demo-v1",
+    "components": [
+      {
+        "id": "client",
+        "name": "外部调用者",
+        "kind": "external_entity"
+      },
+      {
+        "id": "app",
+        "name": "文件读取接口",
+        "kind": "process"
+      },
+      {
+        "id": "files",
+        "name": "本地测试文件",
+        "kind": "data_store"
+      }
+    ],
+    "boundaries": [
+      {
+        "id": "input",
+        "name": "外部输入进入文件系统",
+        "component_ids": [
+          "app",
+          "files"
+        ]
+      }
+    ],
+    "flows": [
+      {
+        "id": "read",
+        "from": "client",
+        "to": "app",
+        "data": "name 参数",
+        "boundary_ids": [
+          "input"
+        ]
+      },
+      {
+        "id": "file",
+        "from": "app",
+        "to": "files",
+        "data": "读取指定文件",
+        "boundary_ids": [
+          "input"
+        ]
+      }
+    ],
+    "threats": [
+      {
+        "id": "T-path",
+        "stride": "I",
+        "scenario": "未检查规范化路径是否仍在公开目录，导致读取目录外测试canary",
+        "preconditions": [
+          "攻击者可控制name参数"
+        ],
+        "flow_ids": [
+          "read",
+          "file"
+        ],
+        "evidence_ids": [
+          "join"
+        ],
+        "mitigation": "规范化路径并检查其位于公开目录"
+      }
+    ],
+    "evidence": [
+      {
+        "id": "join",
+        "path": "app.py",
+        "start_line": 11,
+        "end_line": 11,
+        "snippet": "        target = ROOT / file_name",
+        "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+        "verified": true
+      }
+    ],
+    "coverage": [
+      {
+        "component_id": "client",
+        "stride": "S",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "client",
+        "stride": "T",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "client",
+        "stride": "R",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "client",
+        "stride": "I",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "client",
+        "stride": "D",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "client",
+        "stride": "E",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "app",
+        "stride": "S",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "app",
+        "stride": "T",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "app",
+        "stride": "R",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "app",
+        "stride": "I",
+        "status": "reviewed",
+        "reason": "已读取文件路径处理代码"
+      },
+      {
+        "component_id": "app",
+        "stride": "D",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "app",
+        "stride": "E",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "files",
+        "stride": "S",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "files",
+        "stride": "T",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "files",
+        "stride": "R",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "files",
+        "stride": "I",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "files",
+        "stride": "D",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      },
+      {
+        "component_id": "files",
+        "stride": "E",
+        "status": "not_reviewed",
+        "reason": "本样例未评审该类别"
+      }
+    ]
+  },
+  "threat_ids": [
+    "T-path"
+  ],
+  "evidence": [
+    {
+      "id": "source",
+      "path": "app.py",
+      "start_line": 10,
+      "end_line": 10,
+      "snippet": "        file_name = parse_qs(urlsplit(self.path).query).get(\"name\", [\"hello.txt\"])[0]",
+      "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+      "verified": true
+    },
+    {
+      "id": "join",
+      "path": "app.py",
+      "start_line": 11,
+      "end_line": 11,
+      "snippet": "        target = ROOT / file_name",
+      "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+      "verified": true
+    },
+    {
+      "id": "sink",
+      "path": "app.py",
+      "start_line": 13,
+      "end_line": 13,
+      "snippet": "            data = target.read_bytes()",
+      "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+      "verified": true
+    }
+  ],
+  "source_id": "source",
+  "sink_id": "sink",
+  "trace": [
+    "source",
+    "join",
+    "sink"
+  ],
+  "controls": [
+    {
+      "evidence_id": "join",
+      "outcome": "missing",
+      "reason": "此处将攻击者可控路径直接拼接，后续直接读取；没有路径范围检查"
+    }
+  ],
+  "preconditions": [
+    "可以访问本地示例接口且控制name参数"
+  ],
+  "impact": "读取公开目录之外的测试canary",
+  "remediation": "解析真实路径后检查其属于公开目录；拒绝路径遍历",
+  "poc": {
+    "kind": "http",
+    "environment": [
+      "Python 3.10+，本机回环环境",
+      "使用仓库自带测试canary，不包含真实秘密"
+    ],
+    "setup": [
+      "python examples/audit-demo/source/app.py"
+    ],
+    "steps": [
+      "正常请求 /?name=hello.txt，确认不包含canary",
+      "请求 /?name=../canary.txt，观察目录外canary"
+    ],
+    "artifact": "GET /?name=../canary.txt HTTP/1.1\r\nHost: 127.0.0.1:18765\r\n\r\n",
+    "expected": "仅攻击请求返回 ARTEX_LOCAL_CANARY_c87a416e9b2f",
+    "negative_control": "正常hello.txt不应出现canary",
+    "cleanup": [
+      "停止本地样例服务；删除临时执行结果文件"
+    ],
+    "http": {
+      "baseline": {
+        "method": "GET",
+        "path": "/?name=hello.txt"
+      },
+      "attack": {
+        "method": "GET",
+        "path": "/?name=../canary.txt"
+      },
+      "baseline_status": 200,
+      "attack_status": 200,
+      "proof_contains": "ARTEX_LOCAL_CANARY_c87a416e9b2f"
+    }
+  },
+  "reasoning": {
+    "entry_point": "app.py:Handler.do_GET",
+    "attacker_control": "本地测试调用者可控制 HTTP name 查询参数；仅使用虚构 canary 文件",
+    "trust_boundary": "公开目录 public 与其父目录中的非公开测试文件",
+    "root_cause": "path-traversal/missing-canonical-containment",
+    "sink": "app.py:target.read_bytes",
+    "violated_invariant": "请求只能读取 ROOT 公开目录内的文件",
+    "steps": [
+      {
+        "from_id": "source",
+        "to_id": "join",
+        "reason": "parse_qs 提取的 name 原样赋给 file_name，并作为 ROOT 拼接右侧路径"
+      },
+      {
+        "from_id": "join",
+        "to_id": "sink",
+        "reason": "拼接所得 target 直接用于 read_bytes，期间没有规范化及父目录包含关系检查"
+      }
+    ],
+    "counter_checks": [
+      {
+        "question": "ROOT 前缀拼接是否已经限制目录穿越？",
+        "evidence_ids": [
+          "join",
+          "sink"
+        ],
+        "outcome": "supports_claim",
+        "reason": "Path 拼接允许保留 ..，read_bytes 由文件系统解析；引用路径之间没有边界校验。此为本样例源码分析，不外推到其他服务。"
+      }
+    ],
+    "unknowns": [],
+    "variants": {
+      "status": "performed",
+      "patterns": [
+        "ROOT / file_name",
+        "read_bytes"
+      ],
+      "scope": [
+        "app.py"
+      ],
+      "result": "本样例唯一处理器只有此文件读取路径；检索与源码复核仅覆盖样例，不表示其他项目无同类缺陷。"
+    }
+  }
+}

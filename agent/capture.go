@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,10 +37,26 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 // multiple prompts on the SAME conversation (e.g. a settlement round that reuses
 // the worker's accumulated context after the main run hit max_turns).
 func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	return captureRunSessionObserved(ctx, s, input, emit, nil)
+}
+
+func captureRunSessionObserved(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity), progress *runProgress) (string, harness.TerminalReason, error) {
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
+		if r.Kind == "result" && progress != nil && len(r.Metadata) == 0 {
+			checkpointReason := reason
+			if checkpointReason == "" {
+				checkpointReason = harness.ReasonModelError
+				if ctx.Err() != nil {
+					checkpointReason = "context_canceled"
+				}
+			}
+			checkpoint := progress.checkpoint(checkpointReason)
+			r.Metadata, _ = json.Marshal(map[string]any{"run_checkpoint": checkpoint})
+			r.Detail += "\n\n" + checkpointText(checkpoint)
+		}
 		if r.Kind == "text" || r.Kind == "tool_result" {
 			auditTrace.Append(db.InterceptContextEntry{Kind: r.Kind, Tool: r.Tool, ToolUseID: r.ToolUseID, Text: r.Detail, IsError: r.IsError})
 		}
@@ -97,6 +115,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
 			in := string(ev.ToolUse.Input)
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
+			if progress != nil {
+				progress.toolUse(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
+			}
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
 				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
@@ -107,6 +128,12 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			flush()
 			out := blocksText(ev.ToolResult.Content)
 			lastTool.done(ev.ToolResult.ToolUseID)
+			if lastTool.id == ev.ToolResult.ToolUseID {
+				lastTool.failed = ev.ToolResult.IsError
+			}
+			if progress != nil {
+				progress.toolResult(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
+			}
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
 				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out})
@@ -128,6 +155,17 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			}
 		case harness.KindResult:
 			if ev.Terminal != nil {
+				if errors.Is(ev.Terminal.Err, db.ErrTaskBudgetExceeded) {
+					terminal := *ev.Terminal
+					terminal.Reason = reasonTaskBudgetExceeded
+					ev.Terminal = &terminal
+				}
+				var loopErr *toolLoopError
+				if errors.As(ev.Terminal.Err, &loopErr) {
+					terminal := *ev.Terminal
+					terminal.Reason = reasonRepeatedToolError
+					ev.Terminal = &terminal
+				}
 				if ev.Terminal.Reason != harness.ReasonAbortedStreaming {
 					sidequestion.Finish(ctx, ev.Terminal.Messages)
 				}
@@ -141,7 +179,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				}
 				flush() // flush any trailing thinking / non-final text
 				sum, detail := ev.Terminal.Text, ev.Terminal.Text
-				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
+				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming || ev.Terminal.Reason == harness.ReasonTimeout || ev.Terminal.Reason == harness.ReasonMaxTurns {
 					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
 				}
 				u := ev.Terminal.Usage // cumulative token usage for this session

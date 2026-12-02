@@ -59,9 +59,8 @@ type Config struct {
 	// 某些网关糟糕的 SSE 实现(空帧、思考字段丢帧),代价是失去运行中的实时进度/实时
 	// token 计数。映射为 agentcore.Options.NonStreaming = !Stream。
 	Stream bool
-	// MaxTokens 是单次回复的输出上限(token)。0 = 不发送该字段,由服务端默认值决定
-	// (历史行为)。与 ContextWindowK 不同:后者是模型总容量,只在本地用来算压缩阈值,
-	// 不出现在请求里;本值随每次请求发出。映射为 agentcore.Options.MaxTokens。
+	// MaxTokens 是单次回复的输出上限；0 使用阶段预算。
+	// 目标拆解最多4096，其他会话最多8192；配置更小则取更小值。
 	MaxTokens int
 	// MaxTokensField 选择 MaxTokens 用哪个请求字段名,仅对 format=openai 生效:
 	//   "" = max_tokens(默认); "max_completion_tokens" = 新字段。
@@ -132,7 +131,13 @@ func compactionConfig(windowTokens int) *compaction.Config {
 	if windowTokens <= 0 {
 		windowTokens = defaultWindowK * 1000
 	}
-	return &compaction.Config{ContextWindow: windowTokens}
+	// Keep headroom for the next tool batch and reply before the hard window.
+	// This is a local working threshold, never a change to the remote model.
+	working := windowTokens
+	if windowTokens >= 128000 {
+		working = windowTokens * 85 / 100
+	}
+	return &compaction.Config{ContextWindow: working, MaxOutputTokens: min(4096, windowTokens/16), KeepRecent: 8}
 }
 
 // FromEnv resolves the LLM provider config:
@@ -280,7 +285,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
-	return llm.NewProvider(lc)
+	provider, err := llm.NewProvider(lc)
+	if err != nil {
+		return nil, err
+	}
+	return &auditInputProvider{Provider: provider}, nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
@@ -352,9 +361,16 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	capt := llmrec.CaptureFrom(req.Context())
 	capt.SetRequest(requestBodySnapshot(req))
 
+	finished := beginEndpointCall(req.URL.String())
 	resp, err := t.base.RoundTrip(req)
 	if err != nil || resp == nil {
+		finished()
 		return resp, err
+	}
+	if resp.Body == nil {
+		finished()
+	} else {
+		resp.Body = &activeModelBody{ReadCloser: resp.Body, done: finished}
 	}
 	// Tee rather than read: a 200 is an SSE stream that must keep streaming. The
 	// 429 branch below reads through this wrapper, so its body lands in the

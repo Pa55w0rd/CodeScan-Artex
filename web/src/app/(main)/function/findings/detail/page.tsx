@@ -8,6 +8,7 @@ import { useSearchParams } from "next/navigation";
 import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { AuditEvidencePanel } from "@/components/audit-evidence-panel";
 import { CopyButton } from "@/components/copy-button";
 import { FindingRawPacketPanel } from "@/components/finding-raw-packet-panel";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
@@ -175,6 +176,7 @@ function FindingDetailInner() {
                 </CardContent>
               </Card>
               <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
+              <AuditEvidencePanel key={`audit-${id}`} findingId={id} contextTask={contextTaskId || undefined} readOnly={finding.inherited} />
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">证据 / 代码位置</CardTitle>
@@ -207,7 +209,7 @@ function FindingDetailInner() {
                 <CardContent>
                   {finding.report_stale ? (
                     <Alert>
-                      <AlertDescription>流量证据已变更，详细报告待更新。</AlertDescription>
+                      <AlertDescription>证据材料已变更，详细报告待更新。</AlertDescription>
                     </Alert>
                   ) : null}
                   {finding.report ? (

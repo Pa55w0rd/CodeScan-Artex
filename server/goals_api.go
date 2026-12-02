@@ -26,7 +26,13 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"goals": goalDTOs(goals)})
+	id, _ := strconv.ParseInt(t.ID, 10, 64)
+	decomposition, err := s.m.pg.GoalDecompositionStatus(r.Context(), id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"goals": goalDTOs(goals), "decomposition": decomposition})
 }
 
 // addGoal 人工新增一个目标:落库(挂到任务根 spawns 下)→ 记一条「新增了目标」触发唤醒

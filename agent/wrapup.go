@@ -26,17 +26,22 @@ var WrapupMaxTurnsOverride func(agentKey string) (int, bool)
 // 内置默认收尾提示词,按 agent key 索引。worker 复用历史上硬编码的 settleWrapUpPrompt
 // (定义在 worker.go),planner/mainagent 各有一版;未命中的(自定义 agent)走通用兜底。
 var wrapupDefaults = map[string]string{
-	"worker":    settleWrapUpPrompt,
-	"planner":   plannerWrapUpDefault,
-	"mainagent": mainAgentWrapUpDefault,
+	"codeanalyst":   "本轮代码理解预算已到，仅保存已经读取的地图增量、证据、未知项和下一批范围。不得将未知写成确认，不派审计或证明目标。用一句中文说明断点。",
+	"threatmodeler": "本轮建模预算已到，仅保存当前完整模型文件、已核对事实与未知计划，不上报漏洞或证明整个审计完成。用一句中文说明断点。",
+	"worker":        settleWrapUpPrompt,
+	"planner":       plannerWrapUpDefault,
+	"mainagent":     mainAgentWrapUpDefault,
 }
 
 // wrapupTurnDefaults: 各 agent 收尾阶段【自身】的轮数预算内置默认(可被后台 >0 覆盖)。
-// 均给 10 轮,保证收尾阶段有足够步数落库。未命中走 genericWrapupTurns。
+// worker 默认 4 轮：增量批量落库后给出总结，避免收尾继续长时间探索。
+// 管理员显式配置的正数仍优先。其他角色沿用原预算。
 var wrapupTurnDefaults = map[string]int{
-	"worker":    10,
-	"planner":   10,
-	"mainagent": 10,
+	"codeanalyst":   2,
+	"threatmodeler": 2,
+	"worker":        4,
+	"planner":       2,
+	"mainagent":     10,
 }
 
 const genericWrapupTurns = 10
@@ -113,8 +118,10 @@ var (
 )
 
 var taskTimeoutWrapupDefaults = map[string]string{
-	"worker":  workerTaskTimeoutDefault,
-	"planner": plannerTaskTimeoutDefault,
+	"codeanalyst":   "任务墙钟预算已到。只保存已读取的代码地图增量和证据，明确剩余文件、入口和未知项，不探索、不派审计、不证明任务完成。",
+	"threatmodeler": "任务墙钟预算已到。只保存已核对的威胁模型和未知项计划，不开始新分析，不将模型假设写成已确认漏洞或审计完成。",
+	"worker":        workerTaskTimeoutDefault,
+	"planner":       plannerTaskTimeoutDefault,
 }
 
 const workerTaskTimeoutDefault = "**整个任务已到达超时上限，即将结束**（不是你这次 run 的预算，是整场探索到点了）。这是最后机会：(1) 把你已识别但还没写回的内容【全部】落库——新资产 insert_assets、探索结论/事实 record_fact、确认漏洞 report_finding；(2) 不要再启动任何新命令/探测；(3) **最后单独用一句话纯文本**总结你在本意图上的关键结论。"

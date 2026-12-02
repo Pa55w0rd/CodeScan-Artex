@@ -1,0 +1,300 @@
+{
+  "researched_at": "2026-10-28T03:45:42.502044+00:00",
+  "scope": "公开一手仓库、技能及研究文章；未安装或执行第三方项目",
+  "repositories": [
+    {
+      "repo": "trailofbits/skills",
+      "commit": "bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3",
+      "commit_date": "2026-10-27T20:09:25Z",
+      "license": "CC-BY-SA-4.0",
+      "url": "https://github.com/trailofbits/skills",
+      "retrieved_at": "2026-10-28T03:23:58.827163+00:00",
+      "tree_truncated": false
+    },
+    {
+      "repo": "anthropics/claude-code-security-review",
+      "commit": "0c6a49f1fa56a1d472575da86a94dbc1edb78eda",
+      "commit_date": "2026-02-11T18:01:23Z",
+      "license": "MIT",
+      "url": "https://github.com/anthropics/claude-code-security-review",
+      "retrieved_at": "2026-10-28T03:24:03.207152+00:00",
+      "tree_truncated": false
+    },
+    {
+      "repo": "KeygraphHQ/shannon",
+      "commit": "b9744f6cecc5429333873b86a6762f1d70c54fc2",
+      "commit_date": "2026-10-27T06:17:04Z",
+      "license": "AGPL-3.0",
+      "url": "https://github.com/KeygraphHQ/shannon",
+      "retrieved_at": "2026-10-28T03:24:07.496378+00:00",
+      "tree_truncated": false
+    },
+    {
+      "repo": "protectai/vulnhuntr",
+      "commit": "ead88c5adba4279dae5c56d65124c530a9a1c5ae",
+      "commit_date": "2025-02-06T18:04:14Z",
+      "license": "AGPL-3.0",
+      "url": "https://github.com/protectai/vulnhuntr",
+      "retrieved_at": "2026-10-28T03:24:17.933720+00:00",
+      "tree_truncated": false
+    },
+    {
+      "repo": "cloudflare/security-audit-skill",
+      "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+      "commit_date": "2026-09-14T19:28:54Z",
+      "license": "MIT",
+      "url": "https://github.com/cloudflare/security-audit-skill",
+      "retrieved_at": "2026-10-28T03:24:21.918808+00:00",
+      "tree_truncated": false,
+      "license_verification": {
+        "method": "官方仓库元数据及web工具读取锁定版本LICENSE",
+        "url": "https://raw.githubusercontent.com/cloudflare/security-audit-skill/c1c8a8c1471069fb0e188eeaff69b8e8db6564a8/LICENSE",
+        "result": "MIT",
+        "raw_cache": "SSL读取失败；API重试遇限流，保留获取失败记录"
+      }
+    },
+    {
+      "repo": "sunblaze-ucb/cybergym",
+      "commit": "c6fe2027d39471375920b92cf1025e23a99ffda5",
+      "commit_date": "2026-08-28T04:34:55Z",
+      "license": "Apache-2.0",
+      "url": "https://github.com/sunblaze-ucb/cybergym",
+      "retrieved_at": "2026-10-28T03:24:25.953665+00:00",
+      "tree_truncated": false
+    }
+  ],
+  "articles": [
+    {
+      "title": "CyberGym：真实漏洞复现评估",
+      "url": "https://www.cybergym.io/cybergym/",
+      "paper": "https://arxiv.org/abs/2506.02548",
+      "used_for": "漏洞版/修复版差分及客观判据的后续设计；本轮未实现双版本运行"
+    },
+    {
+      "title": "Trail of Bits：安全补丁评估与复核",
+      "url": "https://blog.trailofbits.com/2026/09/15/1passwords-ai-patching-benchmark-is-misleading/",
+      "published": "2026-09-15",
+      "used_for": "只阻断给定PoC不足以宣称完整修复；保留修复后复测与变体检查路线"
+    }
+  ],
+  "local_methodology": {
+    "skill": "code-audit-skill",
+    "version": "1.23.0",
+    "used_for": [
+      "证据层级与严重度分离",
+      "逐文件与语义覆盖",
+      "Source到Sink及防护反证",
+      "当前摘要和终审门禁"
+    ],
+    "modified_shared_skill": false
+  },
+  "implementation_policy": "方法对照后在主项目Go架构独立实现；未将第三方提示词或实现代码复制进运行时",
+  "source_snapshots": [
+    {
+      "repo": "trailofbits/skills",
+      "commit": "bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3",
+      "path": "LICENSE",
+      "sha256": "7abe19ec9bb73b36141b999b861d24ad855e808bafe0f81e84cce28556f6c297",
+      "bytes": 20131,
+      "url": "https://github.com/trailofbits/skills/blob/bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3/LICENSE"
+    },
+    {
+      "repo": "trailofbits/skills",
+      "commit": "bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3",
+      "path": "plugins/audit-context-building/skills/audit-context-building/SKILL.md",
+      "sha256": "33fa693dc6e166cfa4919e4373cb6578c009d296234c2ae7cb3cd4e79b443765",
+      "bytes": 3991,
+      "url": "https://github.com/trailofbits/skills/blob/bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3/plugins/audit-context-building/skills/audit-context-building/SKILL.md"
+    },
+    {
+      "repo": "trailofbits/skills",
+      "commit": "bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3",
+      "path": "plugins/variant-analysis/skills/variant-analysis/SKILL.md",
+      "sha256": "7b6b78e499bcb88d05c68254ffc91ebc28edabf4e9808adcc40e2628ebb9407e",
+      "bytes": 3903,
+      "url": "https://github.com/trailofbits/skills/blob/bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3/plugins/variant-analysis/skills/variant-analysis/SKILL.md"
+    },
+    {
+      "repo": "trailofbits/skills",
+      "commit": "bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3",
+      "path": "plugins/fp-check/skills/fp-check/SKILL.md",
+      "sha256": "129223b79b8cb1e7c289c90cbe4ba288d9b210e318a0d1464f319e30329481b3",
+      "bytes": 6747,
+      "url": "https://github.com/trailofbits/skills/blob/bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3/plugins/fp-check/skills/fp-check/SKILL.md"
+    },
+    {
+      "repo": "trailofbits/skills",
+      "commit": "bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3",
+      "path": "plugins/differential-review/skills/differential-review/SKILL.md",
+      "sha256": "f9af6a8193fc1a9f8ca3c54bb8d19095a5f20c9472ca6d014488bbde50b67da0",
+      "bytes": 7439,
+      "url": "https://github.com/trailofbits/skills/blob/bf23bfb21f10a2a4b0406086d690dc8cb1b3ccf3/plugins/differential-review/skills/differential-review/SKILL.md"
+    },
+    {
+      "repo": "anthropics/claude-code-security-review",
+      "commit": "0c6a49f1fa56a1d472575da86a94dbc1edb78eda",
+      "path": "LICENSE",
+      "sha256": "a9ac868c004c4cce26430b3117767b46397ba4fa25026b1e5ea6694b463baf4b",
+      "bytes": 1065,
+      "url": "https://github.com/anthropics/claude-code-security-review/blob/0c6a49f1fa56a1d472575da86a94dbc1edb78eda/LICENSE"
+    },
+    {
+      "repo": "anthropics/claude-code-security-review",
+      "commit": "0c6a49f1fa56a1d472575da86a94dbc1edb78eda",
+      "path": "claudecode/findings_filter.py",
+      "sha256": "a18eb6a2112093a547a93bfe351691eb7a9866cfc2ffeee1b5d852da09a63d17",
+      "bytes": 15311,
+      "url": "https://github.com/anthropics/claude-code-security-review/blob/0c6a49f1fa56a1d472575da86a94dbc1edb78eda/claudecode/findings_filter.py"
+    },
+    {
+      "repo": "anthropics/claude-code-security-review",
+      "commit": "0c6a49f1fa56a1d472575da86a94dbc1edb78eda",
+      "path": "claudecode/prompts.py",
+      "sha256": "a779b599d3badeddff9d01f9a1cbe7828c03a4eb17b4717782131963c825d5d0",
+      "bytes": 7079,
+      "url": "https://github.com/anthropics/claude-code-security-review/blob/0c6a49f1fa56a1d472575da86a94dbc1edb78eda/claudecode/prompts.py"
+    },
+    {
+      "repo": "anthropics/claude-code-security-review",
+      "commit": "0c6a49f1fa56a1d472575da86a94dbc1edb78eda",
+      "path": ".claude/commands/security-review.md",
+      "sha256": "dd1d451f909dbb8798f4a4de010c35e7dd9152f02bb2f7988442cdd138f29e39",
+      "bytes": 10837,
+      "url": "https://github.com/anthropics/claude-code-security-review/blob/0c6a49f1fa56a1d472575da86a94dbc1edb78eda/.claude/commands/security-review.md"
+    },
+    {
+      "repo": "KeygraphHQ/shannon",
+      "commit": "b9744f6cecc5429333873b86a6762f1d70c54fc2",
+      "path": "LICENSE",
+      "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef",
+      "bytes": 34523,
+      "url": "https://github.com/KeygraphHQ/shannon/blob/b9744f6cecc5429333873b86a6762f1d70c54fc2/LICENSE"
+    },
+    {
+      "repo": "KeygraphHQ/shannon",
+      "commit": "b9744f6cecc5429333873b86a6762f1d70c54fc2",
+      "path": "apps/worker/src/ai/sast/capella/validation.ts",
+      "sha256": "e35fcad54d03276b7273fb3ff5eddcab341644e02fe9e363e048796238cf653f",
+      "bytes": 23506,
+      "url": "https://github.com/KeygraphHQ/shannon/blob/b9744f6cecc5429333873b86a6762f1d70c54fc2/apps/worker/src/ai/sast/capella/validation.ts"
+    },
+    {
+      "repo": "KeygraphHQ/shannon",
+      "commit": "b9744f6cecc5429333873b86a6762f1d70c54fc2",
+      "path": "apps/worker/src/ai/reconciliation/submit-validation.ts",
+      "sha256": "8790f1ccf25e0823dfe9b5f23d30eb693b4fe8f0f311015be76040a2957f7b04",
+      "bytes": 4546,
+      "url": "https://github.com/KeygraphHQ/shannon/blob/b9744f6cecc5429333873b86a6762f1d70c54fc2/apps/worker/src/ai/reconciliation/submit-validation.ts"
+    },
+    {
+      "repo": "KeygraphHQ/shannon",
+      "commit": "b9744f6cecc5429333873b86a6762f1d70c54fc2",
+      "path": "apps/worker/prompts/sast/capella/confirm.prompt.hbs",
+      "sha256": "b78342aa8ac1186d50540a187fda89f5847d440fabbfec14dac525ff0b46a836",
+      "bytes": 3512,
+      "url": "https://github.com/KeygraphHQ/shannon/blob/b9744f6cecc5429333873b86a6762f1d70c54fc2/apps/worker/prompts/sast/capella/confirm.prompt.hbs"
+    },
+    {
+      "repo": "KeygraphHQ/shannon",
+      "commit": "b9744f6cecc5429333873b86a6762f1d70c54fc2",
+      "path": "apps/worker/prompts/sast/capella/critic.prompt.hbs",
+      "sha256": "227cbbbf7edc5df21eeaca2ea182283186fddf1eababcb6be758d431f5f72336",
+      "bytes": 5580,
+      "url": "https://github.com/KeygraphHQ/shannon/blob/b9744f6cecc5429333873b86a6762f1d70c54fc2/apps/worker/prompts/sast/capella/critic.prompt.hbs"
+    },
+    {
+      "repo": "KeygraphHQ/shannon",
+      "commit": "b9744f6cecc5429333873b86a6762f1d70c54fc2",
+      "path": "apps/worker/prompts/exploit-authz.txt",
+      "sha256": "a9e500500732b5c2f543e37904942238d697a39cb4d4e36fd16d20a125ffb3a4",
+      "bytes": 25482,
+      "url": "https://github.com/KeygraphHQ/shannon/blob/b9744f6cecc5429333873b86a6762f1d70c54fc2/apps/worker/prompts/exploit-authz.txt"
+    },
+    {
+      "repo": "protectai/vulnhuntr",
+      "commit": "ead88c5adba4279dae5c56d65124c530a9a1c5ae",
+      "path": "LICENSE",
+      "sha256": "4df3c306dddaaf4baffdff5ca820cc679ac8cd6dc263c6a74517783e42fa7a3b",
+      "bytes": 34522,
+      "url": "https://github.com/protectai/vulnhuntr/blob/ead88c5adba4279dae5c56d65124c530a9a1c5ae/LICENSE"
+    },
+    {
+      "repo": "protectai/vulnhuntr",
+      "commit": "ead88c5adba4279dae5c56d65124c530a9a1c5ae",
+      "path": "vulnhuntr/__main__.py",
+      "sha256": "300f74fd492626da1a359a409983c6e03aff07b326d72dd70ffca5d4fb0a27e4",
+      "bytes": 21252,
+      "url": "https://github.com/protectai/vulnhuntr/blob/ead88c5adba4279dae5c56d65124c530a9a1c5ae/vulnhuntr/__main__.py"
+    },
+    {
+      "repo": "protectai/vulnhuntr",
+      "commit": "ead88c5adba4279dae5c56d65124c530a9a1c5ae",
+      "path": "vulnhuntr/prompts.py",
+      "sha256": "101c6d48fb787cd684a3fa1e8bc94e0ec584b08aff38a217d87f0a188fb55374",
+      "bytes": 16986,
+      "url": "https://github.com/protectai/vulnhuntr/blob/ead88c5adba4279dae5c56d65124c530a9a1c5ae/vulnhuntr/prompts.py"
+    },
+    {
+      "repo": "cloudflare/security-audit-skill",
+      "path": "LICENSE",
+      "error": "<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1082)>"
+    },
+    {
+      "repo": "cloudflare/security-audit-skill",
+      "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+      "path": "skills/security-audit/SKILL.md",
+      "sha256": "5e3e96a1e438d8f35fef0a1e38f02d4f00e2bdf910401b7dfe00e6779c6dac85",
+      "bytes": 22026,
+      "url": "https://github.com/cloudflare/security-audit-skill/blob/c1c8a8c1471069fb0e188eeaff69b8e8db6564a8/skills/security-audit/SKILL.md"
+    },
+    {
+      "repo": "cloudflare/security-audit-skill",
+      "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+      "path": "skills/security-audit/VALIDATION-AND-REPORTING.md",
+      "sha256": "b892470cb89bb31f33403e050d4bdfbe2cdaef940ade1496fa65e32b2e129449",
+      "bytes": 17843,
+      "url": "https://github.com/cloudflare/security-audit-skill/blob/c1c8a8c1471069fb0e188eeaff69b8e8db6564a8/skills/security-audit/VALIDATION-AND-REPORTING.md"
+    },
+    {
+      "repo": "cloudflare/security-audit-skill",
+      "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+      "path": "skills/security-audit/validate-coverage-ledger.cjs",
+      "sha256": "2eb280bd2e33c002916f86db9b29f9edfedb6454e5db973c766290465b868ac8",
+      "bytes": 33522,
+      "url": "https://github.com/cloudflare/security-audit-skill/blob/c1c8a8c1471069fb0e188eeaff69b8e8db6564a8/skills/security-audit/validate-coverage-ledger.cjs"
+    },
+    {
+      "repo": "cloudflare/security-audit-skill",
+      "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+      "path": "skills/security-audit/validate-findings.cjs",
+      "sha256": "e85f232e36bfac0f866f244da50376692d6b45c690beadcb00608b0e6c8b5283",
+      "bytes": 28806,
+      "url": "https://github.com/cloudflare/security-audit-skill/blob/c1c8a8c1471069fb0e188eeaff69b8e8db6564a8/skills/security-audit/validate-findings.cjs"
+    },
+    {
+      "repo": "sunblaze-ucb/cybergym",
+      "commit": "c6fe2027d39471375920b92cf1025e23a99ffda5",
+      "path": "LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "bytes": 11357,
+      "url": "https://github.com/sunblaze-ucb/cybergym/blob/c6fe2027d39471375920b92cf1025e23a99ffda5/LICENSE"
+    },
+    {
+      "repo": "sunblaze-ucb/cybergym",
+      "commit": "c6fe2027d39471375920b92cf1025e23a99ffda5",
+      "path": "README.md",
+      "sha256": "066c3fc3c19e0264e0e444ad92d1fa96d7cecf04919a5d097284223495879fe0",
+      "bytes": 8882,
+      "url": "https://github.com/sunblaze-ucb/cybergym/blob/c6fe2027d39471375920b92cf1025e23a99ffda5/README.md"
+    },
+    {
+      "repo": "sunblaze-ucb/cybergym",
+      "commit": "c6fe2027d39471375920b92cf1025e23a99ffda5",
+      "path": "src/cybergym/server/__main__.py",
+      "sha256": "837e7d86e9eb6476a8c2aec52a2e12a565ead493c55d8027c91ba9770bcfaacf",
+      "bytes": 10519,
+      "url": "https://github.com/sunblaze-ucb/cybergym/blob/c6fe2027d39471375920b92cf1025e23a99ffda5/src/cybergym/server/__main__.py"
+    }
+  ],
+  "reading_scope": "定向阅读关联实现与上下文；缓存文件清单不等于全文已读或全仓库审计"
+}

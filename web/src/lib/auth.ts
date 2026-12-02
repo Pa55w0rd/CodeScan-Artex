@@ -1,13 +1,12 @@
 import type { Permissions, UserAccount } from "@/lib/types";
+import { clearAuthToken, readAuthToken, storeAuthToken } from "./auth-token";
 
 // 客户端会话：token + 当前账号 + 权限集合。
 //
 // token 仍是唯一凭据（localStorage + cookie 各写一份，cookie 供 Next 路由守卫读取）；
 // 账号与权限是 /api/auth/me 的结果缓存，用于「刷新页面后立刻按角色渲染」，避免先闪出
 // 管理员入口再隐藏。缓存只是 UI 优化：后端每个请求都会重新校验账号与权限。
-const TOKEN_KEY = "artex_token";
 const SESSION_KEY = "sca_audit_session";
-const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 天（秒）
 
 /** 展示用的当前用户（兼容既有组件：name/avatar/role 等）。 */
 export interface CurrentUser {
@@ -52,26 +51,19 @@ function toCurrentUser(u: UserAccount): CurrentUser {
   };
 }
 
-function cookieSuffix(token: string): string {
-  return `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`;
-}
-
 export const auth = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
     // Mock demo：无真实登录，返回一个假 token 让路由守卫放行、直接进主界面。
-    return localStorage.getItem(TOKEN_KEY) ?? (process.env.NEXT_PUBLIC_MOCK === "1" ? "mock-demo" : null);
+    return readAuthToken() ?? (process.env.NEXT_PUBLIC_MOCK === "1" ? "mock-demo" : null);
   },
 
   setToken(token: string): void {
-    localStorage.setItem(TOKEN_KEY, token);
-    // 同步写 cookie，供 Next.js middleware 服务端读取
-    document.cookie = cookieSuffix(token);
+    storeAuthToken(token);
   },
 
   clearToken(): void {
-    localStorage.removeItem(TOKEN_KEY);
-    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0`;
+    clearAuthToken();
   },
 
   /** 登录/初始化成功后写入完整会话（token + 账号 + 权限）。 */

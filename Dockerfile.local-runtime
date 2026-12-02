@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+# Reuse the installed runtime; the executable and embedded frontend are built
+# from this checkout by deploy-local.ps1 rather than inherited from that image.
+ARG ARTEX_RUNTIME_IMAGE=ghcr.io/chu0119/artex:v0.3.80
+FROM ${ARTEX_RUNTIME_IMAGE}
+
+LABEL org.opencontainers.image.title="CodeScan-Artex local"
+LABEL org.opencontainers.image.source="https://github.com/Ernket/CodeScan-Artex"
+LABEL org.opencontainers.image.version="local-source-build"
+
+WORKDIR /app
+COPY dist/local/artex /app/artex
+COPY dist/local/artex-audit /app/artex-audit
+COPY dist/local/build-manifest.json /app/build-manifest.json
+COPY start.sh /app/start.sh
+COPY skills/ /app/skills/
+RUN chmod +x /app/artex /app/artex-audit /app/start.sh
+
+EXPOSE 7878
+ENTRYPOINT ["/app/start.sh"]
+CMD ["-addr", ":7878", "-data", "/app/data", "-proxy", ""]

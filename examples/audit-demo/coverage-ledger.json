@@ -1,0 +1,99 @@
+{
+  "schema_version": "artex-coverage/v1",
+  "source_revision": "local-demo-v1",
+  "source_manifest_sha256": "d2303179520ffbc1e9534ff31b62a0272ee5e503711eb111a32ba0b5bd60e482",
+  "threat_model_sha256": "73ebf321b02f17f68c190bca1dac51c055aaed740f2d72d4d9fb16adb007dab0",
+  "source_manifest": {
+    "files": [
+      {
+        "path": "app.py",
+        "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+        "bytes": 836,
+        "kind": "text"
+      },
+      {
+        "path": "canary.txt",
+        "sha256": "b90897c5b738c9254e0b436083ca3ed4c247cb4a82cbc70b6ab4718b8c00d38a",
+        "bytes": 32,
+        "kind": "text"
+      },
+      {
+        "path": "public/hello.txt",
+        "sha256": "c2cf667ad53a72c2e93059a54483b7ef5fe9f7fdcbafd892e375771d722110f7",
+        "bytes": 28,
+        "kind": "text"
+      }
+    ],
+    "sha256": "d2303179520ffbc1e9534ff31b62a0272ee5e503711eb111a32ba0b5bd60e482",
+    "policy": "all-entries-except-dot-git; no-follow; max-20000-files-128MiB-read-2MiB-per-file/v1"
+  },
+  "files": [
+    {
+      "path": "app.py",
+      "status": "reviewed",
+      "reason": "已核对本地示例文件读取处理器"
+    },
+    {
+      "path": "canary.txt",
+      "status": "excluded",
+      "reason": "样例静态文本与虚构canary，作为测试数据保留，不计作已审代码"
+    },
+    {
+      "path": "public/hello.txt",
+      "status": "excluded",
+      "reason": "样例静态文本与虚构canary，作为测试数据保留，不计作已审代码"
+    }
+  ],
+  "units": [
+    {
+      "id": "b9e278377be885ca7fffc191359a8b9402989cc971b730561ba8c590d6160447",
+      "surface": "app.py:Handler.do_GET",
+      "boundary": "公开目录public与父目录中的测试文件",
+      "subsystem": "local-demo",
+      "attack_class": "file/path-traversal",
+      "lifecycle": "read",
+      "status": "reviewed",
+      "paths": [
+        "app.py"
+      ],
+      "evidence_ids": [
+        "source",
+        "join",
+        "sink"
+      ],
+      "invariant": "请求只能读取公开目录内文件",
+      "method": "source",
+      "result": "name 参数直接参与路径拼接并读取；没有规范化路径包含关系检查。仅检查此样例，不推断其他维度。",
+      "reason": ""
+    }
+  ],
+  "evidence": [
+    {
+      "id": "source",
+      "path": "app.py",
+      "start_line": 10,
+      "end_line": 10,
+      "snippet": "        file_name = parse_qs(urlsplit(self.path).query).get(\"name\", [\"hello.txt\"])[0]",
+      "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+      "verified": true
+    },
+    {
+      "id": "join",
+      "path": "app.py",
+      "start_line": 11,
+      "end_line": 11,
+      "snippet": "        target = ROOT / file_name",
+      "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+      "verified": true
+    },
+    {
+      "id": "sink",
+      "path": "app.py",
+      "start_line": 13,
+      "end_line": 13,
+      "snippet": "            data = target.read_bytes()",
+      "sha256": "da3c5a9f58651068a7825de054a63012a395d075e43d4fa9ef6f4498cdf1970b",
+      "verified": true
+    }
+  ]
+}

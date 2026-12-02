@@ -1,32 +1,216 @@
 <div align="center">
 
-# SCA Audit
+# CodeScan-Artex / SCA Audit
 
-LLM 多 Agent 驱动的 **静态代码审计平台**（Go 后端 + Next.js 前端）
+LLM 多 Agent 驱动的 **威胁建模、代码审计与 PoC 证据管理平台**（Go 后端 + Next.js 前端）
 
 </div>
 
 ---
 
+## 文档导航
+
+- [核心能力](#核心能力)
+- [威胁建模与证据链](#威胁建模与证据链)
+- [审计覆盖与收官检查](#审计覆盖与收官检查)
+- [本地 PoC 复现](#本地-poc-复现)
+- [Docker Compose 部署](#docker-compose-部署)
+- [其他安装方式](#其他安装方式)
+- [配置](#配置)
+- [本地运行与测试](#本地运行与测试)
+- [完整集成说明](AUDIT_INTEGRATION.md)
+- [开源方法调研与本轮优化](AUDIT_RESEARCH.md)
+- [代码理解与专职建模 Agent](CODE_UNDERSTANDING.md)
+
 ## 这是什么
 
-SCA Audit 把「审计一个代码仓库」拆成**可并行的意图**，交给多个 LLM Agent 分工静态读完源码，把结果写成两张可回溯的图：**资产图**（这个系统对外暴露了什么）与**探索图**（我们是怎么一步步查到结论的）。
+CodeScan-Artex 以 SCA Audit 的任务编排与双图为基础，把「审计一个代码仓库」拆成可并行的意图，由多个 LLM Agent 读取源码、核对权限、追踪数据流，并记录检查范围与证据缺口。**资产图**描述系统暴露的接口与所需权限，**探索图**记录结论的来源，结构化审计材料则把威胁模型、漏洞、PoC 和复核证据关联起来。
 
-它和扫描器的区别在于**产出物**：
+本项目基于 [Ernket/CodeScan-Artex](https://github.com/Ernket/CodeScan-Artex) 及其上游 [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) 继续开发，保留原有许可和提交历史。
 
-| | 扫描器 / SAST 规则 | SCA Audit |
-| --- | --- | --- |
-| 输入 | 代码 | 代码（**只读**） |
-| 产出 | 规则命中列表 | **接口清单 + 每条接口所需权限**、缺陷结论（带 `文件:行号` + 代码片段）、依赖可达性判定 |
-| 判断依据 | 模式匹配 | 读完整条**数据流**：参数从哪来 → 过没过校验 → 到没到 Sink |
-| 误报处理 | 人工逐条看 | **独立会话复核**，结论三态回写漏洞状态 |
-| 过程 | 黑盒 | 探索图 + 每次工具调用留痕，可复算 |
+平台围绕可交付的审计材料组织工作：**接口与权限清单、威胁模型、覆盖账本、漏洞证据链、PoC 和证据包**。模型追踪 **Source → 安全控制 → Sink**，程序核对源码片段、行范围和文件摘要，独立会话复核结论，并保留探索图与工具调用记录。外部静态分析结果可以作为后续集成的候选来源；当前尚未内置自动 SARIF/SCA 导入。
 
-**只做静态分析。** 平台不发起任何网络请求、不执行任何系统命令、不做任何运行时验证——结论必须由源码证据支撑。这不是靠提示词约束，而是**在工具装配层物理删除**（见下节）。
+**审计 Agent 保持静态分析边界。** 审计工具不向被测目标发起请求，不执行目标代码或系统命令。操作员可在本地复现环境中独立运行 HTTP PoC；程序按真实观测、阴性对照和签名验证记录结果。
+
+## 核心能力
+
+| 能力 | 当前实现 |
+| --- | --- |
+| 威胁建模 | 完整审计与独立建模先建立代码地图并执行建模；独立代码审计可跳过正式建模。记录系统上下文、入口/权限、数据流、边界、控制、假设和 STRIDE 评审 |
+| 代码审计 | 接口与权限判定、Source→Sink 追踪、安全控制检查、依赖版本与可达性分析 |
+| 源码证据 | 相对路径、精确行范围、原样片段和文件 SHA-256；服务端重新读取并校验 |
+| 语义覆盖 | 宿主源码清单、文件签收/排除、入口×边界×子系统×攻击类别×生命周期检查，版本变化后重新核对 |
+| 反证与收官 | 逐跳传播解释、可能推翻断言的防护检查、根因指纹；最后目标须通过当前材料与报告版本门禁 |
+| 逐漏洞 PoC | HTTP、代码或手工 PoC；记录环境、准备、步骤、载荷、成功判据、阴性对照和清理 |
+| 本地验证 | 独立 `artex-audit` 运行器，仅连接显式回环 IP；保存请求参数、响应头与原始正文 |
+| 独立复核 | 新会话核查漏洞成立条件，保存评审时的材料快照、结论与依据 |
+| 证据生命周期 | 追加版本、并发版本比较、哈希溯源；证据变化使旧详细报告标记为待更新 |
+| 交付与恢复 | Markdown / JSON / CSV / ZIP；证据包清单校验，任务归档恢复保留审计与复核材料 |
+| 版本化执行批次 | worker 启动绑定源码、模型材料、意图、提示及工具配置；版本变化后隔离会话，保留每次尝试和中断状态 |
+| 任务累计预算 | 可选的请求数与 token 预算；请求前原子预占，并发及重启不会重置，预算耗尽单独标记 |
+| 只读代码导航 | `navigate_source` 有界查询声明、调用位置和函数边界；Go 使用 AST，其他语言提供标注缺口的文本候选 |
+| 专职代码理解与建模 | CodeAnalyst 维护共享代码地图，ThreatModeler 独立建模；各自可配模型、预算、提示词并保留请求记录 |
+| 入口待审分母 | 地图入口生成待审项，源码与地图变化触发复核；结构理解不会自动记为已完成安全审计 |
+
+设计分别参考了威云的建模与源码校验、VeriAudit 的结构化证据与验证分工，以及知弈 AgentOS 的版本与溯源机制，并在主项目的 Go 架构中独立实现。具体来源和许可证边界见[集成说明](AUDIT_INTEGRATION.md)。
+
+## 威胁建模与证据链
+
+```mermaid
+flowchart LR
+  A[选择任务类型并上传源码] --> X[完整审计 / 默认]
+  X --> Y[威胁建模与入口权限复核]
+  Y --> C[代码审计 / Source 到 Sink]
+  A -->|独立代码审计| C
+  A --> B[独立威胁建模]
+  B --> M[系统 / 入口权限 / 数据流 / 边界 / STRIDE]
+  M --> N[模型与源码交付检查 / 结束建模任务]
+  C --> D[源码引用与 SHA-256 校验]
+  D --> E[逐漏洞 PoC 材料]
+  E --> F[独立会话复核]
+  E --> G[操作员本地 HTTP 验证]
+  F --> H[报告 / 证据包 / 归档恢复]
+  G --> H
+```
+
+新建页默认选择「完整审计」，在同一个任务内先建模、再审计；也可选择「独立威胁建模」或「独立代码审计」。三种选择分别带出跨语言目标模板并保留已编辑草稿。任务详情的「威胁建模」工作区按系统概览、入口权限、数据流与边界、STRIDE、威胁控制、未知范围和源码证据分区展示。顶部集中显示状态、版本与待补项；支持 URI/权限搜索、入口状态筛选、证据跳转及完整 JSON 下载，每类先渲染 50 条。
+
+**创建任务默认只保存，需要点击启动；显式启用 `auto_start` 才会立即运行。** 类型决定实际执行及交付规则：
+
+| 类型 | 执行与交付 |
+| --- | --- |
+| 完整审计 `full_audit`（新建页默认） | 必须上传源码；先拆解目标，由 Planner 建模并复核真实入口与权限；基础模型通过检查后，在同一任务中继续代码审计。模型就绪不会结束任务，仍须交付逐漏洞证据链、反证、PoC 材料、模型关联、覆盖账本和报告。 |
+| 独立威胁建模 `threat_modeling` | 必须上传源码；Planner 直接分批保存 `code-first-stride/v2` 模型，不启动审计 Worker、不派审计意图、不要求 PoC 或审计账本。模型、当前源码及目标检查通过后结束；附加人工目标不会自动忽略。 |
+| 独立代码审计 `code_audit` | 拆解目标后直接审计入口与代码；不以威胁模型、威胁 ID 或模型摘要作为门槛，覆盖账本可只绑定源码清单。证据链、反证、逐漏洞 PoC、源码覆盖及报告版本检查继续执行。 |
+| 已有任务 `legacy_audit` | 保留原有组合流程及原始目标、模型、证据和进度；上传源码的任务继续先完成建模，再放行审计。新建界面不提供此类型。 |
+
+新建页面及前端创建客户端默认显式提交 `task_mode=full_audit`。HTTP 创建接口接受三种类型；为兼容旧调用，原始 HTTP 请求省略该字段时仍为 `code_audit`。旧 Go 创建调用未指定模式时保留兼容行为；现有 `spawn_task` 编排入口创建独立代码审计，完整审计和独立建模须通过支持源码上传的创建入口。已有任务不会自动改为新类型。
+
+源码代码审计即使清空自填目标，也会保留宿主的审计交付目标，不能经由「没有目标」提前结束；该目标不会冒充原始要求已拆解。
+
+完整审计、独立代码审计及旧组合任务先完成目标拆解。模型/API 失败时保留原始总目标并等待补做，不把失败轮当作成功；运行时按 30 秒、1 分钟、2 分钟、4 分钟、最多 5 分钟退避。暂停、重启及继续任务保留状态，成功提交原子写入并去重。独立建模不调用通用目标拆解，由宿主维护模型交付目标；不会拆出后续漏洞审计任务。
+
+总览「LLM Token 用量」可展开逐次模型请求明细，查看开始/结束时间、模型与配置、角色、TTFT、Prefill tok/s、Decode tok/s、Decode 耗时、总耗时、输入/输出及状态；包含失败和中断调用，无需开启原文录制。LLM 录制的接口返回同一组指标。新时间由调用现场采集，以带时区时间保存，界面按本地时区显示到毫秒；旧记录只显示已有写入时间，不补造分段时序。每条记录对应一次平台模型调用，SDK 内部的连接重试仍包含在同一次调用和耗时中。记录在调用结束后写入，查看明细不会触发模型请求。
+
+指标采用客户端口径，不改变流式配置、不额外发起模型调用：
+
+| 字段 | 采集与计算方式 |
+| --- | --- |
+| `latency_ms`（总耗时） | 本次调用开始至结束，保留现有统计口径；内部重试、排队、传输及流末尾均计入，不含调用结束后的数据库写入。 |
+| `first_token_at` / `ttft_ms` | 从消费流开始到首个非空正文、推理内容或工具调用输出；空文本、角色、用量、签名及心跳不算首个输出。实际观测的是输出块到达，不声称与引擎生成首 token 的时刻相同。 |
+| `prefill_tokens_per_second` | **估算**：`(input_tokens − cache_read) / (ttft_ms / 1000)`，表示未缓存输入的有效处理速率；缓存写仍计入。TTFT 还包含重试、排队、首 token 解码及网络，不能解释为服务端纯 Prefill 速度。 |
+| `decode_ms` / `decode_tokens_per_second` | 从首个输出到调用结束的客户端观测时长；**估算**：`(output_tokens − 1) / (decode_ms / 1000)`。使用供应商用量，不以输出块数代替 token 数。仅有一个输出块、输出不超过一个 token、用量缺失、失败或中断时不计算速度。 |
+| `timing_mode` | `streaming` 或 `non_streaming`；非流式只能观测总耗时，不能从整体响应反推出 TTFT 与分段速度。历史未采集字段保持空值，在界面显示「—」并解释原因。 |
+
+Decode 估算采用请求级 TPOT 的倒数，口径参考 [vLLM 指标定义](https://docs.vllm.ai/en/stable/design/metrics/#grafana-dashboard)。客户端时序会受网关缓冲及调用方消费速度影响；服务端纯 Prefill/Decode 计时需另行接入服务端提供的指标，不能拿实例级聚合统计填充单次请求。
+
+建模状态区分待建模、草稿、就绪、源码变化后需重新核对，以及无需前置建模。保存时由宿主核验源码引用和完整文件清单摘要；规划、恢复和最终交付重新核对源码。运行条件、权限或依赖行为未知时，保留未知及核验计划；威胁假设不等于漏洞。检查只能核对已登记材料，不能自动证明所有真实入口均已发现。
+
+本轮参考本地 `threat-modeling` 与 `agent-threat-modeling` 技能，将系统理解、DFD、边界、控制评估及威胁假设落实为结构化字段。界面增加入口权限清单、安全控制、假设及数据流/边界/入口的 STRIDE 覆盖。新建任务目标模板也改为跨语言流程；仅当被审对象实际包含 AI/Agent 能力时，才补充工具委托、上下文和记忆等边界。详细行为与限制见[威胁建模工作流](THREAT_MODELING.md)，新版示例见 [threat-model.v2.json](examples/audit-demo/threat-model.v2.json)。
+
+Agent 通过 `get_audit_context`、`save_threat_model`、`report_finding.audit_case` 和 `save_finding_audit` 维护材料。模型可见的漏洞上报契约要求 `audit_case`；旧格式调用仍可保存风险，但会明确标记缺少结构化材料。
+
+大型威胁模型可先用 `Write/Edit` 保存到当前任务的 JSON 文件，再通过 `save_threat_model(expected_revision, model_path)` 提交，避免大段内联参数被截断。流式参数异常、缺字段、错误证据引用和不合法状态会得到具体诊断；版本与源码校验保持生效。用法见[模型保存与参数诊断](THREAT_MODELING.md#模型保存与参数诊断)。
+
+### 长程任务与大上下文
+
+- 单轮输出采用阶段预算：目标拆解最多 4096 token，规划、审计及会话最多 8192；配置更小则取更小值，0 使用阶段默认。较小上下文还会限制回复占比，避免一轮用满 SDK 默认的 32768。
+- 单次 `run_seconds/MaxDuration` 是主探索预算，模型请求尾部与有限收尾会增加总耗时；worker 默认收尾最多 4 轮，管理员显式配置仍优先。收尾不再提供 `TodoWrite`、`Read/Grep/Glob/LS`，要求批量保存已有增量并总结，不能继续扫仓库。`timeout/max_turns` 仍为 `exhausted`，需要续接，不能算审计完成。
+- worker 的相同工具、相同参数、相同错误累计 3 次时，宿主在下一次模型请求前停止该轮，终态为 `repeated_tool_error`、意图为 `blocked`。修正参数或成功重试不受这一计数限制；规划者应先查断点并修正工具、编号或批次，不能原样重派。任务隔离、材料归属和版本检查仍然生效。
+- Planner 每轮主探索预算遵循 Agent 界面的 `run_seconds`：1200 秒按 20 分钟执行，0 表示不限制单轮时长；任务剩余时限更短时仍优先按剩余时间收尾。未设置轮数时默认 24 轮，默认收尾 2 轮。请求尾部和收尾可能增加总耗时；管理员显式配置的正数轮数仍优先。规划器同一工具返回同类错误 3 次（即使换了参数），或单轮累计 8 次工具错误时止损，保存断点，避免反复调用未开放的 Bash 或重写生成脚本。
+- 连续 3 轮规划因模型/API 故障结束后，任务停止并显示 `planner_model_unavailable`，保留所有材料；服务恢复后可重新启动。计数从本任务持久化结果读取，重启不会清零；成功规划会打断故障连续计数，用户暂停和工具错误不算供应商故障。后端正常关闭时，运行中的意图回到待执行状态，避免误标为审计阻塞。
+- 空闲审计规划轮会核对真实落地进展：目标未完成、没有待执行意图时，单纯回复“已派发”或“No tool calls needed”不算成功。宿主立即纠偏一次并精简这次请求的工具菜单；仍无新增意图、目标判定、漏洞或审计材料提交时，结果显示 `planner_no_progress`，任务标记为失败并保留全部记录，修正后可重新启动。已有意图在推进、独立建模、建模前置和任务终局不受这条派发检查干扰；每个任务独立核对，其他任务的写入不能充当本任务进展。
+- 尚无审计意图、审计事实和审计材料的新审计，首次派发只提供 `add_intent` 的工具声明和明确派发指令，避免整个证据/PoC工具集合干扰本地模型；真实动作落库后恢复完整工具菜单。该策略保留原始目标、操作约束、同一模型和权限检查，不伪造工具结果。
+- 每次 worker 结果携带持久化断点：实际写入计数、主探索预算、收尾轮数上限、工具错误及最多 20 项待办。续跑自动读取本任务同一意图的断点、恢复待办；旧会话可从成功的 `TodoWrite` 回执恢复待办。待办是模型自报进度，`completed` 不代表证据已保存或审计通过；旧记录没有计数时显示未知，不补造。超时提示不再固定宣称“已收尾写回事实”。
+- `record_fact` 对同一意图下内容、证据及资产关联完全相同的重试复用原事实，支持并发及跨轮恢复；新增证据或其他意图仍单独保留。全仓覆盖拆为入口调用链或相关文件的小批次；worker 通过 `record_fact` 交接覆盖草稿路径、源码摘要和剩余项，由规划者合并后用 `save_audit_coverage` 提交，不能用漏洞材料工具 `save_finding_audit` 代替。
+- 内置压缩在 128K 以上窗口按容量的 85% 设置本地工作阈值，摘要最多 4096 token，保留最近 8 条消息。启用实验性 Noa 时仍由 Noa 管理上下文。
+- `get_audit_context`、`get_audit_coverage` 默认分页并标注总数、`partial`、`next_offset`；正文投影受限，完整材料可显式 `full=true` 读取。规划和交付缺口按批返回，摘要不能冒充完整覆盖。
+- 模型、覆盖账本使用任务目录文件分段维护，通过 `model_path` / `ledger_path` 和实际 `expected_revision` 提交；保存返回小型回执，原文与追加版本保留。
+- 覆盖账本优先通过 `ledger_patch` / `ledger_patch_path` 增量合并：文件按路径、证据按 ID、单元按语义维度更新，未提供条目保留；首次遗漏文件由宿主填为 `pending`，不必手写全仓清单。源码/模型绑定变化或版本冲突时拒绝复用旧检查。完整 `ledger` / `ledger_path` 仍表示整份替换。
+- 漏洞材料支持 `case_patch` 局部合并，未提供字段保留；嵌套对象递归更新，数组显式提供时整组替换。完整替换可使用 `audit_case` / `audit_case_path`，三者必须选一。`get_audit_gate.report_checks` 返回实际报告与证据版本；本地 Markdown 文件不等于平台漏洞报告，应读取 `get_finding_traffic.version` 后调用 `update_finding_report`，其旧参数 `finding_id` 仍使用 `finding_node_id`。审计链 `revision` 不能代替 `evidence_version`。
+- 默认破坏性命令规则区分执行调用与 `Write/Edit/MultiEdit` 中的报告、源码引用和 PoC 文本，避免因引用 `DROP`、`TRUNCATE` 或删除接口而误拦。执行类调用、自定义规则和用户修改过的内置规则继续按原配置匹配；审计 Agent 仍没有执行命令能力。
+- Agent 整份替换材料时，若在同一源码清单下撤销已分类文件、移除语义单元，或减少旧漏洞证据/PoC/推理，工具默认拒绝保存并提示改用增量。确需修正旧结论时可提供实际 `replace_reason`，该说明随工具调用留痕；这不会把待审或未知项改为已审。
+- 同一端点存在平台正在处理的 HTTP 模型请求时，连接测试显示「端点忙，本次未测试」，避免把排队直接显示为连接失败。该判断只覆盖本进程观测到的请求；未改变远端模型并发或容量。
+
+| 材料状态 | 含义 |
+| --- | --- |
+| `needs_validation` | 源码证据或 PoC 存在缺口，保留具体原因 |
+| `poc_generated` | 已生成 PoC 材料，所引用源码通过校验，尚不表示执行成功 |
+| `oracle_matched` | 本地攻击观测满足指定判据，且阴性对照未出现成功标记 |
+| `not_reproduced` | 本次观测未满足判据，不表示漏洞不存在 |
+| `blocked` | 执行失败、观测不完整或响应截断，无法确认 |
+
+材料状态与独立复核的 `confirmed / refuted / inconclusive` 分开。源码匹配不证明调用可达，判据匹配也不自动确认漏洞。STRIDE 评审记录不能当作程序测得的全仓库覆盖率。
+
+执行记录的 `target_source_binding=unverified` 表示尚未证明运行端口对应的进程由所引用源码构建，不能据此确认生产部署版本。
+
+## 借鉴 Mantis 的长程执行机制
+
+任务总览的 **累计预算与审计批次** 可查看每个 worker 批次的启动时间、意图、尝试次数、源码摘要和执行终态。相同版本续跑沿用会话；源码、模型材料、意图或启动配置变化时使用不同会话。运行结束会再次核对源码与配置；变化则保留材料并标记待复核。`finished` 只代表一次执行结束，不会自动将文件标记为已审计。
+
+暂停任务并等待在途调用结束后，可在总览设置累计请求数与 token 上限。旧任务默认不启用累计限制；设置上限会计入此前的逐次请求账本，增加上限不会清空消耗。请求数包含失败和外层重试；供应商 SDK 内部建连重试仍属于同一次 Provider 调用，不是 HTTP 物理请求数。预算耗尽显示 `task_budget_exhausted`，保留材料，调整预算后手动恢复。
+
+token 预算先按请求体字节数加回复上限估算预占，收到用量后按账本的输入加输出结算，缓存字段不再重复相加。缺少用量、取消或进程中断时保留预占并标注未知，不自动当作免费调用。估算不等于实际分词或计费；在途调用可能超出估算，严格控制请求次数时使用请求数上限。
+
+规划者、审计 worker 和主助手可用 `navigate_source`，先通过 Glob 选取最多 32 个源码相对路径，再查询 `symbols`、`references`、`callees` 或 `boundary`。返回文件 SHA-256、稳定定位 ID、分页信息与能力缺口。Go 的调用结果也未解析运行时派发；Python、JS/TS、Java 等当前仅提供文本候选，不提供可靠函数边界或调用图。零命中不能作为无调用者、不可达或安全结论。
+
+接口：`GET/PUT /api/tasks/{id}/audit/budget`、`GET /api/tasks/{id}/audit/batches?limit=20&offset=0`。预算写入须提供当前 `expected_revision`、`max_calls` 和 `max_tokens`；0 表示不设对应上限。预算与批次随任务归档和恢复，源码证据链及既有交付门禁继续独立检查。
+
+本轮还增加了包含路径约束、SQL 参数绑定、跨文件租户授权及阴性对照的离线评测起点，区分工程回归、计分器自检与真实模型效果。来源、使用方式和限制见 [Mantis 借鉴落地说明](research/mantis-adoption-20261110/README.md)。
+
+## 审计覆盖与收官检查
+
+任务详情的「威胁模型」页签可查看当前源码清单、文件签收与排除依据、语义检查和交付缺口。Agent 使用 `get_audit_coverage` 读取宿主清单及模型摘要，由规划者通过 `save_audit_coverage` 汇总实际检查，使用 `get_audit_gate` 核对交付条件。
+
+未登记文件保持待审；排除文件单独计数，不增加已审文件数。源码或模型变化、未完成意图、缺少逐跳反证/PoC、详细报告版本过期，都会阻止 Agent 将最后一个目标标记完成。通过后的 `ready_for_review` 表示材料可交付复核，不等于漏洞已独立确认或已动态复现。
+
+每条 `audit_case.reasoning` 记录攻击者能力、信任边界、不变式、相邻证据的传播解释、反证、未知事实与同根因变体检查。程序检查引用与路径连续性，语义判断仍由独立复核完成。
+
+```powershell
+go run ./cmd/artex-audit inventory -source examples/audit-demo/source -out source-manifest.json
+go run ./cmd/artex-audit verify-coverage -source examples/audit-demo/source -ledger examples/audit-demo/coverage-ledger.json -out coverage-result.json
+```
+
+离线结果应保存在源码目录外。清单上限、受阻/排除规则、接口契约及六个开源项目的来源取舍见[调研与优化说明](AUDIT_RESEARCH.md)。
+
+## 本地 PoC 复现
+
+以下路径穿越样例只监听 `127.0.0.1:18765`，使用仓库自带的测试 canary，不需要 LLM 或 PostgreSQL。命令均在主项目根目录执行。
+
+先在一个终端启动样例：
+
+```powershell
+python examples/audit-demo/source/app.py
+```
+
+在另一个终端校验材料并执行正反对照：
+
+```powershell
+go run ./cmd/artex-audit verify -case examples/audit-demo/case.json -source examples/audit-demo/source -out verified-case.json
+go run ./cmd/artex-audit run-http -case examples/audit-demo/case.json -source examples/audit-demo/source -target http://127.0.0.1:18765 -out execution.json
+```
+
+正常请求读取公开文件，攻击请求尝试读取目录外 canary。结果记录在 `execution.json`；完成后停止样例服务。实际漏洞使用详情页下载的 `case.json` 和对应源码根目录，不能用样例结果证明实际项目受影响。
+
+需要导入执行记录时，为运行器与后端配置相同的独立 `ARTEX_AUDIT_EXECUTION_KEY`（至少 32 字节），再从漏洞详情选择「导入本地签名执行记录」。未签名记录可离线查看；服务端不会将其作为可信执行记录接收。代码和手工 PoC 目前需在对应环境中执行，没有自动原生程序或 TCP 执行器。
+
+运行器不解析目标域名、不使用代理、不跟随重定向。每个请求最多 128 KiB、每个响应正文最多 256 KiB，正文用 Base64 与 SHA-256 保留；截断会阻止判据确认。
+
+HTTP PoC 可以使用 `proof_contains` 专属标记，或使用 `oracle: {"kind":"json_value","pointer":"/owner/id","equals":"fixture-victim"}` 精确比较 JSON 字段，二者只能选择一个。正常对照命中、重复 JSON 键、尾随内容和非法 Pointer 不会被当作成功。判据匹配仍需结合源码与真实权限语义复核。
+
+从发现页导出「一漏洞一文件」ZIP 后，可校验报告、源码片段、PoC、执行记录、独立复核快照与文件清单：
+
+```powershell
+go run ./cmd/artex-audit check-bundle findings.zip
+```
+
+校验包括文件集合、长度、ZIP CRC 和 SHA-256。完整材料格式、API、并发与恢复规则见[集成说明](AUDIT_INTEGRATION.md)。
 
 ---
 
 ## 安全边界（红线）
+
+以下工具约束适用于审计 Agent；操作员独立执行的本地 PoC 使用上一节的回环地址限制。
 
 `agent/codeaudit_tools.go` 是「Agent 能调用什么」的唯一真源。工具来源侧是**三层防线**，缺一不可；写入侧另有拦截规则兜底：
 
@@ -76,7 +260,7 @@ var codeAuditDeniedTools = []string{
 
 ## 截图预览
 
-> 以下截图取自 `NEXT_PUBLIC_MOCK=1` 的离线 Demo（无后端、内置 `acme-mall` 演示数据）。完整交互见[在线 Demo](https://artex-demo.vercel.app/)。
+> 以下截图取自既有 `NEXT_PUBLIC_MOCK=1` 离线演示数据，可参考[在线 Demo](https://artex-demo.vercel.app/)。新增威胁模型与 PoC 接口需要当前源码的真实后端，截图和既有 Mock 不能作为这些功能的验证结果。
 
 | 仪表盘（总览 / Token 消耗 / 活动流） | 任务列表 |
 | :---: | :---: |
@@ -204,7 +388,7 @@ flowchart LR
 | 步骤 | 怎么做 | 判不通过的典型情形 |
 | --- | --- | --- |
 | ① 版本命中 | `pom.xml` / `build.gradle` 的坐标与版本落在已知漏洞区间 | **这一步只是候选，不是结论** |
-| ② 调用点可达 | `Grep` 该组件的类是否被业务代码 `import` / 调用 | 没有 import → 直接排除 |
+| ② 调用点可达 | 核查业务调用、框架配置、反射或注册入口到组件的实际路径 | 未找到路径时保留待核实；确认未启用或不可达后再排除 |
 | ③ 入参可控 | 命中的那处调用，参数是否来自请求或外部数据 | 参数是常量 / 内部可信值 / 已被白名单约束 |
 
 只有三步全过才登记为漏洞。**仅凭版本命中 CVE、或「用了字符串拼接」就上报是被明令禁止的**——嫌疑项只能记为「存疑/待核实」。
@@ -324,80 +508,47 @@ flowchart TB
 
 ---
 
-## 安装
+## Docker Compose 部署
 
-> 依赖数据库 **PostgreSQL**；需配置 **LLM**（`ANTHROPIC_API_KEY` 或 `OPENAI_API_KEY`，也可在 UI 里配）。
-
-### 方式一：一键安装脚本（推荐）
+发布镜像为 `pa55w0rd01/codescan-artex`，当前提供 Linux/amd64 版本。先安装 Docker 和 Docker Compose：
 
 ```bash
-git clone https://github.com/Autumn-27/ARTEX.git
-cd ARTEX
-./install.sh
+git clone https://github.com/Pa55w0rd/CodeScan-Artex.git
+cd CodeScan-Artex
+cp .env.example .env
+# 编辑 .env：替换 POSTGRES_PASSWORD；如需变更端口，设置 CODESCAN_LOCAL_PORT。
+docker compose up -d
 ```
 
-脚本会：检测 / 自动安装 Docker → 让你选 **① 全部 Docker** 或 **② 本地编译运行**：
+默认仅在本机开放 `http://127.0.0.1:17878`，首次访问按页面提示创建管理员账号。模型地址和凭据可在界面配置；`.env` 不应提交到仓库。若该端口已被本项目或其他服务占用，请在 `.env` 指定空闲端口。
 
-- **① 全部 Docker**：填一个 Postgres 密码（可回车随机）→ 自动写 `.env` → `docker compose up -d`。
-- **② 本地运行**：选数据库（连已有 / 用 Docker 起一个）→ 生成 `config.json` → `go` 编译内嵌单二进制 → 启动。
+Compose 使用独立的 PostgreSQL、任务数据和登录签名密钥卷。镜像内置 `artex-audit` 和 `skills/`；审计执行记录的签名校验需要配置独立的 `ARTEX_AUDIT_EXECUTION_KEY`。
 
-装好后打开 **http://localhost:7878**（首次进入 `/setup` 设置管理员密码）。
+### Windows 从源码构建本地镜像
 
-### 方式二：Docker Compose（手动）
+需要 Docker Desktop、Go（版本见 [go.mod](go.mod)）和 Node.js/npm。在源码根目录运行：
 
-```bash
-git clone https://github.com/Autumn-27/ARTEX.git
-cd ARTEX
-cp .env.example .env          # 填 POSTGRES_PASSWORD、可选 ANTHROPIC_API_KEY
-docker compose up -d          # 拉取 autumn27/artex 镜像 + postgres
-# → http://localhost:7878
+```powershell
+.\deploy-local.ps1
+# 指定其他端口：.\deploy-local.ps1 -Port 17879
 ```
 
-镜像已含常用工具（ripgrep / vim / npm…）；`./skills` 与 `./data` 以绑定挂载持久化。
+脚本使用 `compose.local.yml` 和独立的数据卷，从当前源码构建后端、前端及 `artex-audit`。该源码构建方式以 `ghcr.io/chu0119/artex:v0.3.80` 为运行基础，与直接拉取发布镜像是两种独立部署方式。
 
-> 代码审计平台的 Agent **只保留本地文件读写 / 检索工具**（Read / Write / Edit / MultiEdit / LS / Glob / Grep），
-> 没有任何出网或执行外部命令的能力：流量抓取 / 回放、自定义命令与脚本、MCP 工具在装配层就不注入，
-> 详见上面的 [安全边界](#安全边界红线)。
+## 其他安装方式
 
-### 方式三：下载预编译二进制（Releases）
-
-到 [Releases](https://github.com/Autumn-27/ARTEX/releases) 下载对应平台的 zip，解压后得到 `artex` + `start.sh`（Windows 为 `start.bat`）+ `skills/` + `config.example.json`：
+### 源码编译
 
 ```bash
-cp config.example.json config.json   # 填好 database 连接
-./start.sh                           # → http://localhost:7878
-```
-
-> 请用 `start.sh` / `start.bat` 启动，而不是直接跑 `./artex`。它是个守护脚本：程序退出后按退出码决定是否重新拉起，**页面上的[一键更新](#方式一页面一键更新推荐)靠它完成换装**。直接运行 `./artex` 时更新完就不会被拉起了。
-> 后台常驻：`nohup ./start.sh >artex.log 2>&1 &`。
-
-### 方式四：从源码编译单二进制
-
-```bash
-# 1) 前端静态导出
 cd web && npm ci && npm run build:static && cd ..
-# 2) 拷进内嵌目录
-cp -r web/out server/webui/dist
-# 3) 编译（-tags embedui 才内嵌前端）
+mkdir -p server/webui/dist
+cp -r web/out/. server/webui/dist/
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
+go build -o artex-audit ./cmd/artex-audit
 ./start.sh
 ```
 
-### 方式五：构建跨平台 Release 压缩包
-
-`build.sh` 会先构建并嵌入前端，再使用 Go linker 去除调试信息，并将发布文件压缩为 zip。Release 模式默认生成 Linux amd64/arm64、macOS amd64/arm64 和 Windows amd64 的 zip 包：
-
-```bash
-./build.sh --release
-# 产物：dist/artex-0.3.3-*.zip
-```
-
-UPX 自解压二进制可能与部分 Linux 内核、虚拟化环境或安全策略不兼容，因此默认不启用。可用 `ARTEX_TARGETS` 自定义目标；确认目标运行环境兼容时，可显式传入 `--upx` 进一步缩小二进制：
-
-```bash
-ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
-./build.sh --target linux/amd64 --upx
-```
+源码运行需要另行配置 PostgreSQL；执行前根据需要复制并填写 `config.example.json`。构建跨平台压缩包可使用 `./build.sh --release`，具体可用平台以 [GitHub Releases](https://github.com/Pa55w0rd/CodeScan-Artex/releases) 的实际附件为准。
 
 ### 账号、部门与权限
 
@@ -418,62 +569,16 @@ ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 
 ## 更新升级
 
-> 升级只换程序、不动数据：Postgres 数据卷 `pgdata`、`./data`（jwt.key / SQLite 等）、`./skills` 都会保留。**数据库迁移无需手动执行**——`artex` 每次启动会幂等重跑 `schema.sql`（含 `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`），即“重启即迁移”。升级前仍建议先备份 `./data` 与数据库。
-
-### 方式一：页面一键更新（推荐）
-
-在 **系统配置** 页（侧边栏「系统配置」→ `/system/settings`）的**版本与更新**卡片里，可以直接检查并安装新版本，无需登录服务器。
-
-点「更新」后：下载当前平台的发布包 → 比对 Release 的 `SHA256SUMS` → 用 `-h` 冒烟测试新二进制 → 暂存为 `artex.new` → 程序退出，由 `start.sh` / `start.bat` 重新拉起并完成换装。页面会自动等到新版本上线后刷新。
-
-- **失败不会留下坏程序**：校验或冒烟不通过就丢弃暂存件、继续跑当前版本；换装后的新版若连续 3 次启动失败，会自动回滚到 `artex.old`（失败的那个留作 `artex.failed` 供排查）。
-- **随时可回退**：上一版本保留为 `artex.old`，卡片上有「回滚到上一版本」。注意数据库结构不会回退。
-- **更新会中断正在运行的任务**——更新即重启，请在空闲时进行。
-- **开发构建不给更新**：版本号是 `dev` 或 `git describe` 带后缀时禁用，避免正式版覆盖掉本地调试的二进制。
-- **Docker 下只换程序、不换镜像**：镜像里的反编译工具链（JDK / cfr）不会跟着升级，且 `docker compose up -d` 重建容器后会退回镜像自带的版本。要连镜像一起升级仍请用 `docker compose pull artex && docker compose up -d artex`。
-- 访问 GitHub 需要代理时，在同一页面配置**全局代理**即可，更新链路会走它。更新只从 GitHub 域名下载并强制 HTTPS。
-
-### 方式二：一键更新脚本
+使用发布镜像时，在空闲时段备份 PostgreSQL、任务数据卷和登录签名密钥卷，然后执行：
 
 ```bash
-cd ARTEX
-./update.sh
-```
-
-脚本先可选 `git pull` 拉取最新代码，再让你选 **① Docker 更新** 或 **② 本地编译更新**（与 `install.sh` 对应）：
-
-- **① Docker**：可指定目标镜像 tag（回车沿用 `.env` 的 `ARTEX_TAG`，缺省 `latest`）→ `docker compose pull` → `docker compose up -d`（换新镜像重启即自动迁移）。
-- **② 本地**：重建前端静态产物 → 重新编译 `./artex`（完成后重启进程生效）。
-
-### 方式三：Docker Compose（手动）
-
-```bash
-cd ARTEX
-git pull                       # 更新 compose / 脚本（可选）
-# 指定版本：在 .env 设 ARTEX_TAG=v0.2.0；不设则用 latest
 docker compose pull artex
-docker compose up -d artex     # 换新镜像重启 → 自动迁移 schema
-docker image prune -f          # 清理旧镜像（可选）
+docker compose up -d artex
 ```
 
-### 方式四：预编译二进制（Releases）
+容器重建会中断正在运行的任务。数据库迁移由应用启动时执行，升级前应先验证备份和目标版本；不要删除 Compose 数据卷。Windows 的源码构建实例使用 `compose.local.yml`，更新时应按其对应部署方式重新构建。
 
-到 [Releases](https://github.com/Autumn-27/ARTEX/releases) 下载新版本 zip，停掉旧进程后覆盖 `artex` 与 `skills/`（保留你的 `config.json` 与 `data/`），重启即可：
-
-```bash
-cp -r <解压目录>/skills ./ && cp <解压目录>/artex ./
-./start.sh
-```
-
-### 方式五：从源码编译
-
-```bash
-git pull
-cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
-# 重启 ./start.sh
-```
+页面内的更新检查指向本项目的 GitHub Release；只有对应平台的压缩包及 `SHA256SUMS` 存在时才能校验安装。容器部署推荐通过拉取镜像升级，容器重建会恢复镜像中的程序版本。
 
 ---
 
@@ -503,6 +608,9 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 | `ARTEX_PG_DSN` | 直接给出 Postgres 连接串，优先于 `config.json` |
 | `ARTEX_SKILL_DIR` | 技能根目录（默认可执行文件旁的 `skills/`） |
 | `ARTEX_LLM_PROVIDER` / `ARTEX_LLM_MODEL` / `ARTEX_LLM_BASE_URL` | 覆盖 LLM 供应商 / 模型 / 端点 |
+| `ARTEX_AUDIT_EXECUTION_KEY` | 本地 PoC 执行记录签名与验签，至少 32 字节；不提供给模型 |
+
+本地 Compose 的 `.env.local` 使用独立前缀：`CODESCAN_LOCAL_PORT`、`CODESCAN_PG_USER`、`CODESCAN_PG_DB`、`CODESCAN_PG_PASSWORD`、`CODESCAN_AUDIT_EXECUTION_KEY`、`CODESCAN_RUNTIME_IMAGE`。这些变量由 `compose.local.yml` 映射到应用配置。
 
 **常用启动参数**：`./start.sh -addr :7878`（`-addr` 前端 + API，默认 `:7878`）。启动脚本会把参数原样透传给 `artex`。
 
@@ -541,6 +649,10 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 
 前端和 API/SSE 都由同一个后端端口（默认 `:7878`）提供，实时活动流默认走**同源**地址，因此**无需配置 `NEXT_PUBLIC_SSE_BASE`**，公网只开放 443、把 7878 留在内网即可。
 
+同一主机同时登录原 Artex 与本项目时，Cookie 会跨端口共享。本项目使用独立的 `codescan_token` Cookie；原有按端口隔离的 localStorage 登录令牌继续保留，刷新后自动迁移 Cookie。退出或登录失效只清理本项目 Cookie，避免影响原 Artex。后端按 `Authorization` → 显式 `token` 参数 → 本项目 Cookie → 旧 Cookie 的顺序选择凭据，每次仍校验签名、期限、账号与任务权限；显式凭据无效时不降级使用 Cookie。
+
+会话列表「重连中」表示实时通道未连通，不能据此判断模型或 Worker 停止。曾有普通 API 使用正确 Bearer 令牌返回 200、SSE 却被另一端口的旧 Cookie 遮蔽而返回 401 的问题；独立 Cookie 与显式凭据优先级共同解决该冲突。活动流连接恢复后按 `Last-Event-ID` 补拉数据库记录，保留会话分段；服务日志只记录连接/断开、任务 ID 与游标，不记录令牌。
+
 SSE 是长连接 + 持续推送，反代**必须关闭缓冲**，否则浏览器能连上却收不到事件（表现为活动流一直转圈）。Nginx 示例：
 
 ```nginx
@@ -578,8 +690,18 @@ server {
 
 - 后端：`go run ./cmd/artex`（不带 `-tags embedui` 则不内嵌前端）
 - 前端：`cd web && npm run dev`（`/api` 反代到后端，带热更新）
-- 测试：`go test ./...`
-- **Mock 预览（无后端）**：`cd web && NEXT_PUBLIC_MOCK=1 npm run dev` —— 整站用内置演示数据跑通，README 里的截图就是这么出的。
+- 测试：使用独立 PostgreSQL 测试库设置 `ARTEX_PG_DSN`，再运行 `go test -p 1 ./...`
+- **Mock 预览（无后端）**：`cd web && NEXT_PUBLIC_MOCK=1 npm run dev` —— 预览既有内置演示路由；新增威胁模型与 PoC 功能使用真实后端验证。
+
+新增审计契约与集成用例可以分别检查：
+
+```powershell
+go test ./audit -count=1
+# 以下用例需要独立测试库，勿指向业务数据库：
+go test -p 1 ./agent ./db ./server -run '^TestAudit' -count=1
+```
+
+验证请在隔离 PostgreSQL 测试库中运行项目测试。测试结果取决于当前平台和配置；静态验证、模型调用和真实项目审计应分别记录。
 
 ### Agent 与提示词
 
@@ -592,7 +714,7 @@ Agent 分两类，都在「Agent 管理」页配置（提示词版本、绑定 L
 
 ### 演示数据（Mock 模式）
 
-`NEXT_PUBLIC_MOCK=1` 会短路 `web/src/lib/mock/` 里的路由与数据，**不需要后端与数据库**，适合：
+`NEXT_PUBLIC_MOCK=1` 会短路 `web/src/lib/mock/` 已实现的演示路由，**不需要后端与数据库**。当前 Mock 未覆盖新增威胁模型和 PoC 接口，适合预览既有功能：
 
 - 给 README / 文档出截图；
 - 前端改动时验证各种空态、错误态与长列表；
@@ -630,7 +752,7 @@ https://github.com/oritera/Cairn
 
 > ⚠️ **重要提示**：开源协议本身不限制软件的使用用途。以下的「使用限制」与「免责声明」是作者对使用者的额外约定与郑重声明，请务必遵守。
 
-**SCA Audit 只做静态源码分析：它不发起任何网络请求、不执行任何系统命令、不接触任何运行中的系统。**
+**审计 Agent 静态读取源码，不执行目标代码；独立的 `artex-audit` 由操作员在本地复现环境手动运行。** PoC 生成、执行观测和漏洞确认分别记录，自动化结果仍须人工复核。
 
 ### 允许使用范围
 

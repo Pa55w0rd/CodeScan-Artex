@@ -46,17 +46,8 @@ import {
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
+import { modelRequestTime } from "@/lib/model-request-time";
 import type { LLMRecordItem, LLMRecordDetail, LLMTask } from "@/lib/types";
-
-function fmtTime(ts: string) {
-  return new Date(ts).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
 
 function fmtLatency(ms: number) {
   if (ms < 1000) return `${ms}ms`;
@@ -380,12 +371,13 @@ export default function LLMRecordsPage() {
             <Table>
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
-                  <TableHead className="w-[130px]">时间</TableHead>
+                  <TableHead className="min-w-[190px]">请求开始时间</TableHead>
+                  <TableHead className="min-w-[190px]">结束 / 记录时间</TableHead>
                   <TableHead className="w-[60px]">任务</TableHead>
                   <TableHead className="w-[90px]">Worker</TableHead>
                   <TableHead className="w-[100px]">Profile</TableHead>
                   <TableHead className="w-[140px]">Model</TableHead>
-                  <TableHead className="w-[70px]">延迟</TableHead>
+                  <TableHead className="w-[70px]">耗时</TableHead>
                   <TableHead className="w-[90px]">Tokens</TableHead>
                   <TableHead className="w-[60px]">状态</TableHead>
                 </TableRow>
@@ -393,13 +385,13 @@ export default function LLMRecordsPage() {
               <TableBody>
                 {loading && records.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center">
+                    <TableCell colSpan={9} className="py-12 text-center">
                       <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
                     </TableCell>
                   </TableRow>
                 ) : records.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
+                    <TableCell colSpan={9} className="py-12 text-center text-sm text-muted-foreground">
                       暂无 LLM 调用记录
                     </TableCell>
                   </TableRow>
@@ -413,8 +405,12 @@ export default function LLMRecordsPage() {
                       )}
                       onClick={() => setSelected(rec)}
                     >
-                      <TableCell className="text-xs text-muted-foreground tabular-nums">
-                        {fmtTime(rec.ts)}
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums" title={rec.started_at || "旧记录未采集开始时间"}>
+                        {modelRequestTime(rec.started_at)}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums" title={rec.completed_at || rec.ts}>
+                        {modelRequestTime(rec.completed_at || rec.ts)}
+                        {!rec.completed_at && <span className="block">旧记录写入时间</span>}
                       </TableCell>
                       <TableCell className="text-xs font-mono text-muted-foreground">
                         {rec.task_id ? `#${rec.task_id}` : "-"}
@@ -475,7 +471,7 @@ export default function LLMRecordsPage() {
                 </Badge>
               )}
               <span className="text-xs text-muted-foreground">
-                {fmtTime(selected.ts)}
+                开始：{modelRequestTime(selected.started_at)} · {selected.completed_at ? "结束" : "旧记录写入"}：{modelRequestTime(selected.completed_at || selected.ts)}
               </span>
               <span className={cn("text-xs", selected.latency_ms > 30000 && "text-amber-500")}>
                 {fmtLatency(selected.latency_ms)}

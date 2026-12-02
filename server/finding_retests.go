@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/audit"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
@@ -181,7 +182,11 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 						}
 					}
 				}
-				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
+				rs, err := s.m.pg.AuditHistory(ctx, 0, r.FindingID)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints, "current_audit": audit.Summarize(rs)})
 			}),
 		wrTool("record_finding_retest_result", "为当前复核会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 confirmed 时，系统自动把漏洞状态改为「已确认」；refuted 改为「误报」；inconclusive 保留原状态。必须提供基于源码的复核依据，无法确认时写明阻塞原因。",
 			objSchema(map[string]any{
@@ -212,8 +217,8 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				"取值必须有源码依据（grounded_refs 用「文件:行号」），无法从源码确定的值写进 assumptions，Cookie / Authorization 等凭证一律写 <占位符>——绝不编造看起来真实的凭证，也不要为了写报文去真正发起请求、连接目标或编译运行代码。"+
 				"报文始终是复测用例、不是证据：修订它不改变漏洞结论，也不能替代 record_finding_retest_result 里的证据。服务端会解析校验，未通过也会保存并标记为不可信。",
 			objSchema(map[string]any{
-				"asset_id": map[string]any{"type": "integer", "description": "这份报文对应哪个接口：传 get_finding_retest_context 快照里 assets 中该接口的 id，必须是本漏洞锚定的接口（对不上的 id 会被拒绝，避免复测打错目标）。"},
-				"raw_request": strParam("完整、可直接粘贴复测的 HTTP/1.1 请求报文：起始行 + Host 等头部 + 空行 + 正文。路径与参数必须与 asset_id 指向的那个接口一致，凭证一律 <占位符>。"),
+				"asset_id":     map[string]any{"type": "integer", "description": "这份报文对应哪个接口：传 get_finding_retest_context 快照里 assets 中该接口的 id，必须是本漏洞锚定的接口（对不上的 id 会被拒绝，避免复测打错目标）。"},
+				"raw_request":  strParam("完整、可直接粘贴复测的 HTTP/1.1 请求报文：起始行 + Host 等头部 + 空行 + 正文。路径与参数必须与 asset_id 指向的那个接口一致，凭证一律 <占位符>。"),
 				"raw_response": strParam("可选：同一请求的预期响应报文（同为推演产物，仅作参考）"),
 				"grounded_refs": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 					"description": "每条报文取值的源码依据，格式 文件:行号（例如 src/main/java/com/x/UserController.java:88）"},

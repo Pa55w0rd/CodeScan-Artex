@@ -125,7 +125,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
-import { DEFAULT_TASK_GOAL } from "@/lib/task-goal-default";
+import { DEFAULT_TASK_GOAL, defaultTaskGoal, type NewTaskMode } from "@/lib/task-goal-default";
 import type {
   AssetInterceptRuleInput,
   ChatAttachment,
@@ -1356,9 +1356,7 @@ const TaskRow = React.memo(function TaskRow({
           const f = task.findings;
           const total = f ? f.critical + f.high + f.medium + f.low : 0;
           if (!f || total === 0) return <span className="text-muted-foreground">0</span>;
-          const seg = (n: number, cls: string) => (
-            <span className={n > 0 ? cls : "text-muted-foreground"}>{n}</span>
-          );
+          const seg = (n: number, cls: string) => <span className={n > 0 ? cls : "text-muted-foreground"}>{n}</span>;
           return (
             <span className="font-medium whitespace-nowrap" title="严重 / 高 / 中 / 低">
               {seg(f.critical, "text-rose-600 dark:text-rose-400")}
@@ -3269,6 +3267,14 @@ function CreateTaskSheet({
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
   const [goal, setGoal] = React.useState(DEFAULT_TASK_GOAL); // 默认填好通用目标模板，可直接用也可改
+  const [taskMode, setTaskMode] = React.useState<NewTaskMode>("full_audit");
+  const [goalDrafts, setGoalDrafts] = React.useState<Partial<Record<NewTaskMode, string>>>({});
+  const changeTaskMode = (next: NewTaskMode) => {
+    if (next === taskMode) return;
+    setGoalDrafts((old) => ({ ...old, [taskMode]: goal }));
+    setGoal(goalDrafts[next] ?? defaultTaskGoal(next));
+    setTaskMode(next);
+  };
   const [selectedTemplateID, setSelectedTemplateID] = React.useState<number | null>(null);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [companies, setCompanies] = React.useState<Company[]>([]);
@@ -3304,10 +3310,7 @@ function CreateTaskSheet({
   const { user } = useAuth();
   const [departments, setDepartments] = React.useState<Department[]>([]);
   const [departmentValue, setDepartmentValue] = React.useState<string>(DEPT_NONE_VALUE);
-  const departmentOptions = React.useMemo(
-    () => selectableDepartments(user, departments),
-    [user, departments],
-  );
+  const departmentOptions = React.useMemo(() => selectableDepartments(user, departments), [user, departments]);
   const isAdmin = Boolean(user?.is_admin);
 
   // load LLM profiles once for the create-task profile picker.
@@ -3399,8 +3402,8 @@ function CreateTaskSheet({
       toast.error("请填写描述与目标");
       return;
     }
-    // 源码包：后端对非管理员强制要求 upload_id；管理员可留空（先建任务后补代码）。
-    if (!isAdmin && !sourceUpload) {
+    // 完整审计及独立建模必须有源码；独立审计管理员可先建任务后补源码。
+    if (!sourceUpload && (!isAdmin || taskMode !== "code_audit")) {
       toast.error("请先上传 .zip 源码包");
       return;
     }
@@ -3420,6 +3423,7 @@ function CreateTaskSheet({
       // 不传 autoStart（后端默认 false）：任务创建后停在 created 状态，由用户进详情页
       // 点「开启任务」开跑，源码包与部门在这里一次性交给后端。
       const created = await api.createTask({
+        taskMode,
         name: name.trim(),
         categoryId: categoryID,
         description: description.trim(),
@@ -3428,7 +3432,7 @@ function CreateTaskSheet({
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         timeoutSeconds: timeoutSec,
-        seedFirstIntent,
+        seedFirstIntent: taskMode !== "threat_modeling" && seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
         departmentId: departmentValue === DEPT_NONE_VALUE ? null : Number(departmentValue),
@@ -3437,11 +3441,15 @@ function CreateTaskSheet({
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
       });
-      toast.success(`任务 #${created.id} 已创建，请在任务详情页点「开启任务」开始审计`);
+      toast.success(
+        `任务 #${created.id} 已创建，请在任务详情页点「开启任务」开始${taskMode === "full_audit" ? "完整审计" : taskMode === "threat_modeling" ? "威胁建模" : "代码审计"}`,
+      );
       setName("");
       setCategoryID(undefined);
       setDescription("");
       setGoal(DEFAULT_TASK_GOAL); // 回到默认通用目标而非空，方便连续建同类任务
+      setTaskMode("full_audit");
+      setGoalDrafts({});
       setSelectedTemplateID(null);
       setSourceTaskIDs([]);
       setCompanyIDs([]);
@@ -3483,12 +3491,43 @@ function CreateTaskSheet({
         <SheetHeader className="border-b p-6">
           <SheetTitle>新建任务</SheetTitle>
           <SheetDescription>
-            先上传 .zip 源码包，再填写审计对象与目标。任务创建后不会自动开始，需要到任务详情页点「开启任务」。
+            选择任务类型、上传源码包并确认交付目标。创建后需要到任务详情页点「开启任务」。
           </SheetDescription>
         </SheetHeader>
 
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
+            <div className="grid gap-2">
+              <p className="text-sm font-medium">任务类型</p>
+              <div role="group" aria-label="任务类型" className="grid grid-cols-2 gap-2">
+                {(["full_audit", "threat_modeling", "code_audit"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={taskMode === mode}
+                    className={cn(
+                      "rounded-lg border p-3 text-left focus-visible:outline-2 focus-visible:outline-primary",
+                      mode === "full_audit" && "col-span-2",
+                      taskMode === mode && "border-primary bg-primary/5",
+                    )}
+                    onClick={() => changeTaskMode(mode)}
+                  >
+                    <span className="flex items-center gap-2 text-sm font-medium">
+                      {mode === "full_audit" ? "完整审计" : mode === "code_audit" ? "独立代码审计" : "独立威胁建模"}
+                      {mode === "full_audit" && <Badge variant="secondary">推荐</Badge>}
+                    </span>
+                    <span className="mt-1 block text-xs text-muted-foreground">
+                      {mode === "full_audit"
+                        ? "先建模并复核入口权限，再在同一任务审计代码、交付证据与 PoC"
+                        : mode === "code_audit"
+                          ? "直接审计入口与代码，交付证据、PoC 与覆盖报告"
+                          : "交付系统、边界、权限、STRIDE 与证据模型"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">按类型带出默认目标，可分别编辑并保留草稿。</p>
+            </div>
             {/* 第一步：源码包。上传→后端自动解压→拿 upload_id；创建任务时后端把源码搬进任务目录。 */}
             <Field>
               <FieldLabel htmlFor="source-zip">源码包（.zip，必填）</FieldLabel>
@@ -3568,7 +3607,9 @@ function CreateTaskSheet({
                 </div>
               )}
               <FieldDescription>
-                源码包是创建任务的必填项（管理员可留空，先建任务后补源码）。上传后可重新上传替换。
+                {taskMode === "code_audit"
+                  ? "独立代码审计需要源码包；管理员也可先建任务后补源码。上传后可重新上传替换。"
+                  : "完整审计和独立威胁建模必须先上传源码包。上传后可重新上传替换。"}
               </FieldDescription>
             </Field>
             {/* 第二步：归属部门。管理员可「不指定」；普通用户必须选自己拥有的部门（后端强校验）。 */}
@@ -3675,6 +3716,14 @@ function CreateTaskSheet({
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
               />
+              <Button
+                variant="ghost"
+                size="sm"
+                className="justify-self-start"
+                onClick={() => setGoal(defaultTaskGoal(taskMode))}
+              >
+                恢复当前类型的默认目标
+              </Button>
             </div>
             <Field>
               <FieldLabel htmlFor="source-tasks">关联任务</FieldLabel>
@@ -3764,14 +3813,18 @@ function CreateTaskSheet({
                   <label htmlFor="seed-first-intent" className="flex items-center gap-2 text-sm">
                     <Checkbox
                       id="seed-first-intent"
-                      checked={seedFirstIntent}
+                      checked={taskMode !== "threat_modeling" && seedFirstIntent}
+                      disabled={taskMode === "threat_modeling"}
                       onCheckedChange={(v) => setSeedFirstIntent(!!v)}
                     />
-                    直接下发首个意图（描述+目标）
+                    预先登记首个审计意图（描述+目标）
                   </label>
                   <p className="text-muted-foreground text-xs">
-                    开启后创建即把「描述+目标」作为一条意图下发，worker 免等首轮规划直接开跑，跑完再由 planner
-                    接手判定/补充。CTF 等常一个 work 直接解决的场景推荐开启；关闭则走标准的先规划再执行。
+                    {taskMode === "full_audit"
+                      ? "创建时先把描述与目标登记为一条审计意图，等待目标拆解和建模基础检查通过后执行；仍在同一任务继续审计。"
+                      : taskMode === "threat_modeling"
+                        ? "独立建模由规划者直接读取源码，不登记审计意图。"
+                        : "创建时先登记一条审计意图，目标拆解通过后执行，再由规划者判定和补充。关闭时按标准规划流程逐批生成意图。"}
                   </p>
                 </div>
                 <div className="grid gap-2">

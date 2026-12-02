@@ -25,6 +25,8 @@ func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage str
 }
 
 func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time) error {
+	files := map[string]*checkedZipWriter{}
+	create := func(name string) (io.Writer, error) { return checkedZipEntry(zw, name, files) }
 	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
 	used := map[string]int{}
 	for _, f := range findings {
@@ -34,16 +36,19 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			name = fmt.Sprintf("%s-%d.md", strings.TrimSuffix(base, ".md"), n+1)
 		}
 		used[base]++
-		w, err := zw.Create(name)
+		w, err := create(name)
 		if err != nil {
 			return err
 		}
 		if _, err = io.WriteString(w, report.SingleFindingMarkdown(f, now)); err != nil {
 			return err
 		}
+		if err := writeAuditZipEntries(create, f); err != nil {
+			return err
+		}
 		for _, b := range f.TrafficBindings {
 			prefix := fmt.Sprintf("evidence/%d/%d/", f.ID, b.ID)
-			w, err := zw.Create(prefix + "manifest.json")
+			w, err := create(prefix + "manifest.json")
 			if err != nil {
 				return err
 			}
@@ -57,7 +62,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 						return err
 					}
 					defer body.Close()
-					w, err := zw.Create(prefix + side + ".http")
+					w, err := create(prefix + side + ".http")
 					if err != nil {
 						return err
 					}
@@ -74,7 +79,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 					if _, err = body.Seek(0, io.SeekStart); err != nil {
 						return err
 					}
-					w, err = zw.Create(prefix + side + ".bin")
+					w, err = create(prefix + side + ".bin")
 					if err != nil {
 						return err
 					}
@@ -86,7 +91,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			}
 		}
 	}
-	return nil
+	return writeZipManifest(zw, files)
 }
 
 func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage string, now time.Time) error {

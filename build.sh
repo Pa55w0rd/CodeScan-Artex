@@ -173,6 +173,9 @@ package_binary() {
   rm -rf "$package_root" "$archive"
   mkdir -p "$package_root"
   cp "$binary" "$package_root/"
+  audit_binary="$(dirname "$binary")/artex-audit"
+  [ "$goos" = "windows" ] && audit_binary="${audit_binary}.exe"
+  cp "$audit_binary" "$package_root/"
   # 守护启动脚本是正式入口：页面上的一键更新要靠它在进程退出后重新拉起，
   # 直接跑 artex 本体的话更新完就再也起不来了。按目标系统只带对应的那一份。
   if [ "$goos" = "windows" ]; then
@@ -225,7 +228,13 @@ build_target() {
 
   compress_binary "$output" "$goos"
   if command -v file >/dev/null 2>&1; then file "$output"; fi
-  if [ "$ARTEX_PACKAGE" = "1" ]; then package_binary "$output" "$goos" "$goarch"; fi
+  if [ "$ARTEX_PACKAGE" = "1" ]; then
+    audit_output="$(dirname "$output")/artex-audit"
+    [ "$goos" = "windows" ] && audit_output="${audit_output}.exe"
+    CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
+      -trimpath -ldflags "-s -w -buildid=" -o "$audit_output" ./cmd/artex-audit
+    package_binary "$output" "$goos" "$goarch"
+  fi
   ok "编译完成：$output"
 }
 

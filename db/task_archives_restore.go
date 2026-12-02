@@ -84,6 +84,14 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM audit_records WHERE task_id=$1`, taskID); err != nil {
+		return err
+	}
+	for _, table := range []string{"audit_run_batches", "task_runtime_budgets"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE task_id=$1`, taskID); err != nil {
+			return err
+		}
+	}
 	for _, statement := range []struct {
 		query string
 		args  []any
@@ -122,7 +130,7 @@ AND NOT EXISTS (
  name='',category_id=NULL,description='',goal='',paused=true,queued=false,queued_at=NULL,queue_mode='',
  llm_profile_id=NULL,active_llm_profile_id=NULL,llm_chain_revision=llm_chain_revision+1,
  company_id=NULL,parent_ref=NULL,timeout_seconds=0,coverage_enabled=true,pinned_at=NULL,
- first_run_at=NULL,deadline_at=NULL,archived_at=now(),deleted_at=now()
+ first_run_at=NULL,deadline_at=NULL,goal_decomposition='{}',archived_at=now(),deleted_at=now()
 WHERE id=$1`, taskID); err != nil {
 		return err
 	}
@@ -267,13 +275,16 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	} else {
 		warnings = append(warnings, warning...)
 	}
-	for _, table := range []string{"task_asset_links", "findings"} {
+	for _, table := range []string{"task_asset_links", "findings", "audit_records", "audit_run_batches", "task_runtime_budgets", "task_budget_calls"} {
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
+	}
+	if err := restoreAuditReviewsTx(tx, snapshot.Tables["finding_retests"], taskID); err != nil {
+		return nil, fmt.Errorf("restore independent reviews: %w", err)
 	}
 	if streamedLLMRecords != "" {
 		count, err := insertArchiveJSONSequenceRows(tx, "llm_records", llmRecords)
@@ -325,6 +336,8 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
  deadline_at=CASE WHEN archived.paused AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
                   ELSE archived.deadline_at END,
  deleted_at=NULL,archived_at=NULL,completed_at=archived.completed_at,
+ goal_decomposition=COALESCE(archived.goal_decomposition,'{}'::jsonb),
+ task_mode=COALESCE(archived.task_mode,'legacy_audit'),
  created_at=archived.created_at,updated_at=archived.updated_at
 FROM json_populate_record(NULL::tasks,$2::json) archived
 WHERE current.id=$1 AND archived.id=$1`, taskID, string(raw), remaining)
@@ -389,6 +402,9 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 		"task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
 		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
 		"side_question_sessions": true, "side_question_requests": true,
+		"audit_records":     true,
+		"audit_run_batches": true, "task_runtime_budgets": true, "task_budget_calls": true,
+		"finding_retests": true,
 	}
 	if !allowed[table] {
 		return fmt.Errorf("archive restore table %q is not allowed", table)

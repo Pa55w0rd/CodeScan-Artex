@@ -64,7 +64,36 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	// 无论它来自 SDK 默认集、DB 绑定、MCP 还是自定义工具。
 	out = stripCodeAuditDeniedTools(out)
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
+	out = requireAuditCaseSchema(out)
+	def.FindingGuidance += auditWorkflowGuidance(out)
+	if len(out) > 0 {
+		def.FindingGuidance += longRunGuidance
+	}
+	for _, tool := range out {
+		if tool.Name() == "get_code_map" {
+			def.FindingGuidance += "\n\n共享代码事实请分页读取 get_code_map；入口待审分母 required_checks 由宿主生成。代码地图不是审计回执，须独立核对真实路由、权限与传播，覆盖账本显式绑定 code_map_sha256。"
+			break
+		}
+	}
+	for _, tool := range out {
+		if tool.Name() == "get_audit_coverage" {
+			def.FindingGuidance += "\n\n**覆盖与反证**：先读取 get_audit_coverage 的宿主源码清单，按真实入口×信任边界×子系统×攻击类别×生命周期建立语义检查。隐藏配置、CI、后台任务、WebSocket、工具注册、删除/恢复及平行写入路径不可只按目录名跳过。规划者用 save_audit_coverage 汇总实际检查；尚未检查保留 planned/pending，缺工具保留 blocked，排除必须给源码依据。发现须在 reasoning 记录攻击者能力、边界、不变式、每一对 trace 节点的传播解释、可能推翻断言的防护检查和决定性未知事实；从已知实例逐步泛化检索同根因变体，逐项核验。根因指纹仅供去重参考，不自动合并。最终 prove_goal/goal_met 由代码核对当前材料门禁；用 get_audit_gate 查看缺口并补审。ready_for_review 不表示独立复核通过或已动态复现。"
+			break
+		}
+	}
+	for _, tool := range out {
+		if tool.Name() == "update_finding_report" {
+			def.FindingGuidance += "\n\n**报告证据版本**：结构化源码、PoC 或执行观测变化也会推进 evidence_version。写报告前读取当前材料及 get_finding_traffic 返回的 version（这是本地数据库读取，不发请求），将实际读取的版本作为 update_finding_report.evidence_version。不要用审计链 revision 代替；没有读取当前版本时保留未校验状态，不宣称报告已经对应最新证据。"
+			break
+		}
+	}
 	for i, t := range out {
+		if t.Name() == "Write" || t.Name() == "Edit" || t.Name() == "MultiEdit" {
+			t = &jsonDraftBoundary{CoreTool: t}
+		}
+		if guardedInputTool(t.Name()) {
+			t = &auditInputBoundary{CoreTool: t}
+		}
 		out[i] = guardPanic(t)
 	}
 	return out, def, cleanup
@@ -79,6 +108,13 @@ func guardPanic(t actool.CoreTool) actool.CoreTool { return &guardedTool{CoreToo
 
 type guardedTool struct{ actool.CoreTool }
 
+func (g *guardedTool) AcceptsRawInput() bool {
+	if raw, ok := g.CoreTool.(interface{ AcceptsRawInput() bool }); ok {
+		return raw.AcceptsRawInput()
+	}
+	return false
+}
+
 func (g *guardedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (res actool.Result, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -86,5 +122,9 @@ func (g *guardedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.T
 			res, err = actool.Errorf(fmt.Sprintf("工具 %s 内部错误：%v（本次调用已失败，可换个参数或改用别的工具）", g.Name(), r)), nil
 		}
 	}()
-	return g.CoreTool.Call(ctx, in, tc)
+	res, err = g.CoreTool.Call(ctx, in, tc)
+	if err == nil {
+		res = boundedToolResult(g.Name(), res, tc)
+	}
+	return res, err
 }

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -47,6 +48,14 @@ func (s *ExplorationStore) AddConstraint(kind, text, origin string) (int64, erro
 		origin = "system"
 	}
 	var id int64
+	// A retry of bootstrap must not duplicate constraints already extracted by
+	// its previous partial run. Human-authored repeated rows retain their behavior.
+	if origin == "goals" {
+		err := s.db.QueryRow(`SELECT id FROM task_constraints WHERE exploration_id=$1 AND kind=$2 AND text=$3 AND origin='goals' ORDER BY id LIMIT 1`, s.expID, kind, text).Scan(&id)
+		if err != sql.ErrNoRows {
+			return id, err
+		}
+	}
 	err := s.db.QueryRow(`
 INSERT INTO task_constraints(exploration_id, kind, text, origin)
 VALUES ($1, $2, $3, $4) RETURNING id`, s.expID, kind, text, origin).Scan(&id)

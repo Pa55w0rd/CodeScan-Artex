@@ -18,10 +18,12 @@ type runTrace struct {
 	input     string
 	at        time.Time
 	pending   bool
+	failed    bool
 }
 
 func (t *runTrace) start(id, name, input string) {
 	t.id, t.name, t.input, t.at, t.pending = id, name, input, time.Now(), true
+	t.failed = false
 }
 
 func (t *runTrace) done(id string) {
@@ -31,9 +33,11 @@ func (t *runTrace) done(id string) {
 }
 
 var reasonHint = map[harness.TerminalReason]string{
+	reasonTaskBudgetExceeded:        "达到任务跨轮次、跨重启的累计模型预算。宿主拒绝发出下一次请求，已保存材料保留；这不是供应商故障，也不表示审计完成。请先暂停任务、核对用量，再显式增加预算后继续",
 	harness.ReasonCompleted:         "模型正常结束了本轮，但没有留下文字总结；事实和资产以本轮工具调用记录为准",
-	harness.ReasonMaxTurns:          "达到步数上限(MaxTurns)：SDK 已执行收尾并写回事实和资产，意图会标记为 exhausted，供规划者换方向继续，而不是作为失败处理",
-	harness.ReasonTimeout:           "达到单次运行的墙钟预算(MaxDuration)：到点会打断在跑的工具并就地进收尾，把已识别的事实和资产写回，意图会标记为 exhausted",
+	harness.ReasonMaxTurns:          "达到步数上限(MaxTurns)：SDK 尝试有限轮次收尾，意图标记为 exhausted；实际保存情况以写入计数及工具回执为准，尚未完成的内容需续接",
+	harness.ReasonTimeout:           "达到单次运行的主探索预算(MaxDuration)：工具可被打断，随后尝试有限轮次收尾；总耗时包含模型请求尾部及收尾。意图标记为 exhausted，不代表审计完成或所有事实均已保存",
+	reasonRepeatedToolError:         "工具错误触发本轮停止；具体是重复错误还是累计错误、次数及最后一次错误以底层错误和回执为准",
 	harness.ReasonModelError:        "模型或 API 调用失败（网络、鉴权、限流、供应商 5xx 等），重试用尽后意图标记为 blocked——传输层故障导致这条意图基本没真正探成；查其执行过程（get_worker_trace）后再决定重派或换法",
 	harness.ReasonBlockingLimit:     "上下文长度达到硬上限，请求在发出前被拦截；应收窄意图粒度或压缩工具返回",
 	harness.ReasonPromptTooLong:     "提示词过长且上下文压缩重试已经用尽，无法继续执行",
@@ -70,9 +74,12 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 		}
 		sum = "（运行被中断：" + short + "；停在" + stage + progressSuffix(term, tr) + "，未完成）"
 	} else if reason == harness.ReasonMaxTurns || reason == harness.ReasonTimeout {
-		sum = "（达到运行预算上限(" + string(reason) + ")，已收尾写回事实" + progressSuffix(term, tr) + "；本次无文字总结）"
+		sum = "（达到运行预算上限(" + string(reason) + ")" + progressSuffix(term, tr) + "；未生成最终总结，保存情况见下方回执）"
+		if strings.TrimSpace(term.Text) != "" {
+			sum = strings.TrimSpace(term.Text)
+		}
 	} else {
-		hint := terminalReasonHint(reason)
+		hint := terminalRunHint(ctx, reason)
 		sum = "（无文字总结，终态 " + terminalReasonLabel(reason) + "：" + firstLine(hint, 80) + "）"
 	}
 
@@ -80,7 +87,7 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 	b.WriteString(sum)
 	b.WriteString("\n\n")
 	displayReason := terminalReasonLabel(reason)
-	fmt.Fprintf(&b, "- **终态**: `%s` - %s\n", displayReason, terminalReasonHint(reason))
+	fmt.Fprintf(&b, "- **终态**: `%s` - %s\n", displayReason, terminalRunHint(ctx, reason))
 	if aborted {
 		code, _, why, ok := AbortReason(ctx)
 		if ok {
@@ -112,10 +119,26 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 	} else if tr.pending {
 		fmt.Fprintf(&b, "- **中断时正在执行的工具**: `%s`（已运行 %s，**未返回结果**）\n\n  ```json\n  %s\n  ```\n",
 			tr.name, roundDur(time.Since(tr.at)), firstLine(tr.input, 300))
+	} else if tr.failed {
+		fmt.Fprintf(&b, "- **中断前最后一个工具**: `%s`（已返回错误，请查工具结果）\n", tr.name)
 	} else {
 		fmt.Fprintf(&b, "- **中断前最后一个工具**: `%s`（已正常返回）\n", tr.name)
 	}
 	return sum, b.String()
+}
+
+func terminalRunHint(ctx context.Context, reason harness.TerminalReason) string {
+	if RunInfoFrom(ctx).Role == "planner" {
+		switch reason {
+		case harness.ReasonModelError:
+			return "规划轮的模型/API调用失败；当前失败不代表源码审计结论。连续3轮失败后宿主停止任务并保留材料，服务恢复后可重新启动"
+		case harness.ReasonMaxTurns, harness.ReasonTimeout:
+			return "本轮规划达到预算，已尝试有限轮次收尾；不会自动把目标或审计意图标为完成，实际落地状态以工具回执和宿主校验为准"
+		case reasonRepeatedToolError:
+			return "本轮规划触发同类工具错误或累计错误预算，已停止追加模型请求并保存诊断；须修正工具契约或缩小批次，不能原样重试"
+		}
+	}
+	return terminalReasonHint(reason)
 }
 
 func terminalReasonLabel(reason harness.TerminalReason) string {

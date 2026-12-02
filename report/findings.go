@@ -85,6 +85,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 			b.WriteString("\n\n")
 		}
 		b.WriteString(findingTrafficMarkdown(f, false))
+		b.WriteString(findingAuditMarkdown(f))
 		b.WriteString("---\n\n")
 	}
 	return b.String()
@@ -116,6 +117,7 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 		b.WriteString("\n")
 	}
 	b.WriteString(findingTrafficMarkdown(f, true))
+	b.WriteString(findingAuditMarkdown(f))
 	return b.String()
 }
 
@@ -181,7 +183,7 @@ func findingTrafficMarkdown(f *db.DBFinding, attachments bool) string {
 		return ""
 	}
 	var out strings.Builder
-	out.WriteString("\n## 关联流量证据\n\n")
+	out.WriteString("\n## 证据版本与关联流量\n\n")
 	fmt.Fprintf(&out, "证据版本：%d；绑定数量：%d。\n\n", f.EvidenceVersion, len(f.TrafficBindings))
 	if stale {
 		out.WriteString("证据已变更，详细报告待更新。\n\n")

@@ -583,6 +583,11 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 }
 
 func ruleMatches(r compiledRule, toolName string, input []byte) bool {
+	// File-content tools store evidence/PoC text; they do not execute that text.
+	// Keep custom/edited rules and tool-name restrictions fully effective.
+	if (toolName == "Write" || toolName == "Edit" || toolName == "MultiEdit") && db.IsDefaultExecutionRule(r.InterceptRule) {
+		return false
+	}
 	var subject string
 	switch r.MatchTarget {
 	case "tool_name":

@@ -92,6 +92,9 @@ func TestSideUsageRecordedOnceOnConsumerCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pg.Close()
+	if err = pg.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
 	for _, early := range []bool{false, true} {
 		profile := "btw-metering-" + uuid.NewString()
 		ctx, cancel := context.WithCancel(transcript.WithSessionID(t.Context(), "exp0-btw-test"))
@@ -108,8 +111,9 @@ func TestSideUsageRecordedOnceOnConsumerCancellation(t *testing.T) {
 		cancel()
 		var count, input, output int
 		var worker, status string
-		err = pg.QueryRow(`SELECT count(*),max(input_tokens),max(output_tokens),max(worker),max(status)
-FROM llm_usage WHERE profile_name=$1`, profile).Scan(&count, &input, &output, &worker, &status)
+		var timed bool
+		err = pg.QueryRow(`SELECT count(*),max(input_tokens),max(output_tokens),max(worker),max(status),bool_and(started_at IS NOT NULL AND completed_at>=started_at)
+FROM llm_usage WHERE profile_name=$1`, profile).Scan(&count, &input, &output, &worker, &status, &timed)
 		_, _ = pg.Exec(`DELETE FROM llm_usage WHERE profile_name=$1`, profile)
 		if err != nil {
 			t.Fatal(err)
@@ -118,7 +122,7 @@ FROM llm_usage WHERE profile_name=$1`, profile).Scan(&count, &input, &output, &w
 		if early {
 			wantStatus = "error"
 		}
-		if count != 1 || input != 23 || output != 5 || worker != "btw" || status != wantStatus {
+		if count != 1 || input != 23 || output != 5 || worker != "btw" || status != wantStatus || !timed {
 			t.Fatalf("early=%v: count=%d usage=%d/%d worker=%q status=%q", early, count, input, output, worker, status)
 		}
 	}

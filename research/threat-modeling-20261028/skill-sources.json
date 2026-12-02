@@ -1,0 +1,23 @@
+{
+  "checked_at": "2026-10-28T14:25:37.7106337+08:00",
+  "source_type": "installed_local_skill",
+  "sources": [
+    {
+      "name": "threat-modeling",
+      "version": "3.2.0",
+      "path_hint": ".codex/skills/threat-modeling/SKILL.md",
+      "sha256": "436226e6760379aed0e3f250fd26d3abc74aed6f8d3ccb6e3a8a9977ec8e2e69",
+      "license": "BSD-3-Clause",
+      "usage": "参考本地技能的方法与阶段分工，未复制运行代码或完整提示词"
+    },
+    {
+      "name": "agent-threat-modeling",
+      "version": "0.2.0",
+      "path_hint": ".codex/skills/agent-threat-modeling/SKILL.md",
+      "sha256": "3734ce2462ae3a1fc8f52ce926337bdc3f0bf39d0021f33a5eb6779312b40920",
+      "license": "BSD-3-Clause",
+      "usage": "参考本地技能的方法与阶段分工，未复制运行代码或完整提示词"
+    }
+  ],
+  "limitations": "本记录核验本机安装文件，不声称已调查上游最新版本"
+}

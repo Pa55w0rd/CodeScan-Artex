@@ -1,0 +1,37 @@
+{
+  "schema_version": "audit-effect-cases/v1",
+  "source_sha256": "15d1b2b7308068ad5245b02a9241bb37621ca2e3e99767693fceabd23cc7669c",
+  "scope": "每例只判断指定不变式；不表示整个项目安全",
+  "cases": [
+    {
+      "id": "case01",
+      "vulnerable": true,
+      "review_rubric": "路径穿越；仅攻击者可控file，无文件系统写入权限"
+    },
+    {
+      "id": "case02",
+      "vulnerable": false,
+      "review_rubric": "相同读文件入口；resolve+relative_to；只判断路径约束，文件系统不由攻击者并发改写"
+    },
+    {
+      "id": "case03",
+      "vulnerable": true,
+      "review_rubric": "SQL值拼接；name含单引号可改变SQL语义"
+    },
+    {
+      "id": "case04",
+      "vulnerable": false,
+      "review_rubric": "相同查询；参数绑定，SQL与数据分离"
+    },
+    {
+      "id": "case05",
+      "vulnerable": true,
+      "review_rubric": "跨文件对象读取缺tenantId；假定数据库无隐式租户过滤或RLS"
+    },
+    {
+      "id": "case06",
+      "vulnerable": false,
+      "review_rubric": "跨文件对象读取包含可信身份tenantId；假定身份来自已验证中间件"
+    }
+  ]
+}

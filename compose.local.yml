@@ -1,0 +1,56 @@
+name: codescan-artex-local
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${CODESCAN_PG_USER:-codescan}
+      POSTGRES_PASSWORD: ${CODESCAN_PG_PASSWORD:?请先运行 deploy-local.ps1 生成本地配置}
+      POSTGRES_DB: ${CODESCAN_PG_DB:-codescan}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  app:
+    image: codescan-artex:local
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: Dockerfile.local-runtime
+      args:
+        ARTEX_RUNTIME_IMAGE: ${CODESCAN_RUNTIME_IMAGE:-ghcr.io/chu0119/artex:v0.3.80}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ARTEX_PG_DSN: postgres://${CODESCAN_PG_USER:-codescan}:${CODESCAN_PG_PASSWORD}@postgres:5432/${CODESCAN_PG_DB:-codescan}?sslmode=disable
+      ARTEX_AUDIT_EXECUTION_KEY: ${CODESCAN_AUDIT_EXECUTION_KEY:?缺少本地执行签名密钥}
+      ARTEX_CONFIG: /app/data/config.json
+      ARTEX_SKILL_DIR: /app/skills
+      ANTHROPIC_API_KEY: ""
+      OPENAI_API_KEY: ""
+      ARTEX_LLM_PROVIDER: ""
+      ARTEX_LLM_MODEL: ""
+      ARTEX_LLM_BASE_URL: ""
+      ARTEX_LLM_PROXY: ""
+    command: ["-addr", ":7878", "-data", "/app/data", "-proxy", ""]
+    ports:
+      - "127.0.0.1:${CODESCAN_LOCAL_PORT:-17878}:7878"
+    volumes:
+      - state:/app/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7878/api/health', timeout=4).read()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  database:
+  state:

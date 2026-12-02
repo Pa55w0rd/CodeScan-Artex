@@ -26,6 +26,7 @@ func Causef(code, short, format string, args ...any) *AbortCause {
 }
 
 var (
+	AbortPlannerModelUnavailable = cause("planner_model_unavailable", "模型服务连续失败，任务已停止等待恢复", "连续三轮模型调用失败，已保留任务材料；服务恢复后可重新启动。")
 	// Task-level execution context.
 	AbortPausedByUser = cause("paused_by_user", "用户暂停了任务",
 		"用户通过任务控制接口（POST /api/tasks/{id}/control，action=pause）暂停了任务。本次 Planner/Worker 运行被主动取消；运行中的意图会退回 frontier(open)，恢复任务后重新领取并从头执行")
@@ -37,6 +38,10 @@ var (
 		"后端启动时根据数据库中持久化的状态恢复了任务暂停。本次运行被取消；正常情况下恢复阶段没有正在运行的 Agent")
 	AbortGoalMet = cause("goal_met", "规划者判定任务目标已达成",
 		"规划者判定任务目标已达成并将任务置为 done，随后取消仍在运行的 Worker；这些意图会标记为 stopped，而不是失败")
+	AbortPlannerNoProgress = cause("planner_no_progress", "规划纠偏后仍未推进任务",
+		"规划轮在没有待执行意图时未提交实际进展，立即纠偏后仍失败。任务标记为 failed，保留目标、源码和全部执行记录，修正模型适配或配置后可重新启动")
+	AbortTaskBudgetExceeded = cause("task_budget_exhausted", "任务累计模型预算已用尽",
+		"任务累计模型预算已用尽，程序停止继续请求并保留现有材料；调整预算后可继续，不能将预算耗尽视为审计完成")
 	AbortSettleDrainTimeout = cause("settle_drain_timeout", "任务超时收尾的等待时间已用尽",
 		"任务到达 timeout 后等待正在运行的 Worker 优雅收尾，但 90 秒 drain 宽限仍不足，因此执行硬取消；意图会标记为 exhausted，收尾阶段已经写入的事实和资产会保留")
 

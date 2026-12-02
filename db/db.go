@@ -189,6 +189,8 @@ func intp(v int) *int { return &v }
 // 注：planner/worker/mainagent/auto 的交互式 shell 默认由下方 interactive_shell_default_v1
 // 块统一置 true（尊重后续 toggle）；这里的 interactiveShell 只给需要「建行即默认开」的新 agent。
 var builtinAgents = []builtinAgent{
+	{"codeanalyst", "代码理解", "codeanalyst", "建立带源码证据、真实入口与权限链、模块和依赖的共享代码地图，不代替安全审计。", []promptVar{{"Goal", "任务目标", "理解源码并复核入口", "exploration"}}, false, nil},
+	{"threatmodeler", "威胁建模", "threatmodeler", "消费当前代码地图，独立建立资产、数据流、信任边界、STRIDE 和验证计划。", []promptVar{{"Goal", "任务目标", "建立源码威胁模型", "exploration"}}, false, nil},
 	{"goals", "目标拆解", "goals", "把代码审计任务目标拆解成若干独立、可验证的子目标，并识别审计范围（代码仓库/模块）。", []promptVar{
 		{"EngagementDescription", "任务描述（审计对象/背景）", "审计 xxx 系统源码，重点关注权限校验", "exploration"},
 		// Now 是全局 runtime 变量(见 server.globalPromptVars),不再在各 agent 目录里
@@ -289,7 +291,7 @@ WHERE name = 'browser' AND command = 'npx' AND args->>0 = '@playwright/mcp'`); e
 // 「漏洞复核」的三态（confirmed/refuted/inconclusive）能落库。
 //
 // 为什么需要：schema.sql 用的是 CREATE TABLE IF NOT EXISTS，对已存在的表不会改约束；
-// 老库的约束只允许 ('','reproduced','fixed','inconclusive')，新结论会直接撞约束
+// 老库的约束只允许 (”,'reproduced','fixed','inconclusive')，新结论会直接撞约束
 // （SQLSTATE 23514）——写入失败，复核永远存不下结论。
 //
 // 历史行保留 reproduced/fixed 原值：它们是渗透时代旧版复测的结论，改写成复核三态
@@ -368,182 +370,184 @@ ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
 // seedDefaultInterceptRules inserts built-in safety intercept rules once on
 // first startup. The seed is gated by a settings flag so user edits (disable,
 // delete, re-order) are never overwritten on subsequent restarts.
+type defaultInterceptRule struct {
+	name     string
+	target   string // tool_name | tool_input
+	typ      string // string | regex
+	pattern  string
+	action   string
+	message  string
+	priority int
+}
+
+var defaultInterceptRules = []defaultInterceptRule{
+	// ── 系统破坏性命令 (priority 100) ──────────────────────────────────
+	{
+		name:     "[内置] 递归强制删除 rm -rf",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)`,
+		action:   "deny",
+		message:  "禁止执行递归强制删除（rm -rf / rm --recursive），可能永久损坏系统或靶机环境",
+		priority: 100,
+	},
+	{
+		name:     "[内置] 删除系统关键目录",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
+		action:   "deny",
+		message:  "禁止删除系统关键路径",
+		priority: 100,
+	},
+	{
+		name:     "[内置] 磁盘格式化 mkfs",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `\bmkfs\b`,
+		action:   "deny",
+		message:  "禁止格式化磁盘（mkfs）",
+		priority: 100,
+	},
+	{
+		name:     "[内置] 覆写磁盘设备 dd",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]`,
+		action:   "deny",
+		message:  "禁止使用 dd 覆写磁盘设备",
+		priority: 100,
+	},
+	{
+		name:     "[内置] Fork 炸弹",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `:\(\)\s*\{[^}]*:\|:`,
+		action:   "deny",
+		message:  "禁止执行 Fork 炸弹",
+		priority: 100,
+	},
+	{
+		name:     "[内置] 关机 / 重启",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`,
+		action:   "deny",
+		message:  "禁止执行关机或重启命令",
+		priority: 100,
+	},
+	{
+		name:     "[内置] 杀死全部进程",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `\bkill\s+-9\s+-1\b|\bkillall\s+-9\b`,
+		action:   "deny",
+		message:  "禁止 kill -9 -1 或 killall -9（杀死所有进程）",
+		priority: 100,
+	},
+	{
+		name:     "[内置] 磁盘擦除 shred / wipe",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `\b(?:shred|wipe)\b[^|\n]{0,80}/dev/[a-zA-Z]`,
+		action:   "deny",
+		message:  "禁止对磁盘设备执行 shred/wipe 擦除",
+		priority: 100,
+	},
+	{
+		name:     "[内置] 清空防火墙规则",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `\biptables\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`,
+		action:   "deny",
+		message:  "禁止清空防火墙规则（iptables -F / nft flush）",
+		priority: 100,
+	},
+	// ── 数据库破坏性操作 (priority 90) ─────────────────────────────────
+	{
+		name:     "[内置] SQL DROP DATABASE / TABLE / SCHEMA",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b`,
+		action:   "deny",
+		message:  "禁止执行 DROP 操作，可能不可逆地销毁数据库对象",
+		priority: 90,
+	},
+	{
+		name:     "[内置] SQL TRUNCATE",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `(?i)\bTRUNCATE\s+(?:TABLE\s+)?\w`,
+		action:   "deny",
+		message:  "禁止执行 TRUNCATE，可能清空数据表所有数据",
+		priority: 90,
+	},
+	{
+		name:     "[内置] MongoDB drop / dropDatabase",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `(?i)\.(?:dropDatabase|dropCollection|drop)\s*\(`,
+		action:   "deny",
+		message:  "禁止执行 MongoDB drop 操作",
+		priority: 90,
+	},
+	{
+		name:     "[内置] Redis FLUSHALL / FLUSHDB",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `(?i)\b(?:FLUSHALL|FLUSHDB)\b`,
+		action:   "deny",
+		message:  "禁止执行 Redis FLUSHALL / FLUSHDB，可能清空全部缓存数据",
+		priority: 90,
+	},
+	// ── HTTP 破坏性请求 (priority 80) ──────────────────────────────────
+	// Agent 发送 DELETE 请求的三种常见方式：
+	//   1. curl -X DELETE / --request DELETE（Bash 工具直接执行或写入脚本）
+	//   2. Python HTTP 客户端 .delete() 方法
+	//   3. JS/通用脚本里的 method: 'DELETE' / method="DELETE"
+	{
+		name:     "[内置] curl / wget 发送 DELETE 请求",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`,
+		action:   "deny",
+		message:  "禁止通过 curl/wget 发送 HTTP DELETE 请求，可能删除目标系统数据",
+		priority: 80,
+	},
+	{
+		name:     "[内置] Python HTTP 客户端 DELETE（requests/httpx/aiohttp）",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`,
+		action:   "deny",
+		message:  "禁止使用 Python HTTP 客户端发送 DELETE 请求",
+		priority: 80,
+	},
+	{
+		name:     "[内置] 脚本中声明 HTTP DELETE 方法（JS/通用）",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]`,
+		action:   "deny",
+		message:  "禁止在脚本中声明并发送 HTTP DELETE 请求",
+		priority: 80,
+	},
+	{
+		name:     "[内置] 批量清空 / 清除接口路径",
+		target:   "tool_input",
+		typ:      "regex",
+		pattern:  `(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)`,
+		action:   "deny",
+		message:  "禁止调用批量清空或销毁类接口（/clear /wipe /flush /purge 等）",
+		priority: 80,
+	},
+}
+
 func (d *DB) seedDefaultInterceptRules() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v1"); v == "done" {
 		return nil
 	}
-	type rule struct {
-		name     string
-		target   string // tool_name | tool_input
-		typ      string // string | regex
-		pattern  string
-		action   string
-		message  string
-		priority int
-	}
-	rules := []rule{
-		// ── 系统破坏性命令 (priority 100) ──────────────────────────────────
-		{
-			name:     "[内置] 递归强制删除 rm -rf",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)`,
-			action:   "deny",
-			message:  "禁止执行递归强制删除（rm -rf / rm --recursive），可能永久损坏系统或靶机环境",
-			priority: 100,
-		},
-		{
-			name:     "[内置] 删除系统关键目录",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
-			action:   "deny",
-			message:  "禁止删除系统关键路径",
-			priority: 100,
-		},
-		{
-			name:     "[内置] 磁盘格式化 mkfs",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `\bmkfs\b`,
-			action:   "deny",
-			message:  "禁止格式化磁盘（mkfs）",
-			priority: 100,
-		},
-		{
-			name:     "[内置] 覆写磁盘设备 dd",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]`,
-			action:   "deny",
-			message:  "禁止使用 dd 覆写磁盘设备",
-			priority: 100,
-		},
-		{
-			name:     "[内置] Fork 炸弹",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `:\(\)\s*\{[^}]*:\|:`,
-			action:   "deny",
-			message:  "禁止执行 Fork 炸弹",
-			priority: 100,
-		},
-		{
-			name:     "[内置] 关机 / 重启",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`,
-			action:   "deny",
-			message:  "禁止执行关机或重启命令",
-			priority: 100,
-		},
-		{
-			name:     "[内置] 杀死全部进程",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `\bkill\s+-9\s+-1\b|\bkillall\s+-9\b`,
-			action:   "deny",
-			message:  "禁止 kill -9 -1 或 killall -9（杀死所有进程）",
-			priority: 100,
-		},
-		{
-			name:     "[内置] 磁盘擦除 shred / wipe",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `\b(?:shred|wipe)\b[^|\n]{0,80}/dev/[a-zA-Z]`,
-			action:   "deny",
-			message:  "禁止对磁盘设备执行 shred/wipe 擦除",
-			priority: 100,
-		},
-		{
-			name:     "[内置] 清空防火墙规则",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `\biptables\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`,
-			action:   "deny",
-			message:  "禁止清空防火墙规则（iptables -F / nft flush）",
-			priority: 100,
-		},
-		// ── 数据库破坏性操作 (priority 90) ─────────────────────────────────
-		{
-			name:     "[内置] SQL DROP DATABASE / TABLE / SCHEMA",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b`,
-			action:   "deny",
-			message:  "禁止执行 DROP 操作，可能不可逆地销毁数据库对象",
-			priority: 90,
-		},
-		{
-			name:     "[内置] SQL TRUNCATE",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `(?i)\bTRUNCATE\s+(?:TABLE\s+)?\w`,
-			action:   "deny",
-			message:  "禁止执行 TRUNCATE，可能清空数据表所有数据",
-			priority: 90,
-		},
-		{
-			name:     "[内置] MongoDB drop / dropDatabase",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `(?i)\.(?:dropDatabase|dropCollection|drop)\s*\(`,
-			action:   "deny",
-			message:  "禁止执行 MongoDB drop 操作",
-			priority: 90,
-		},
-		{
-			name:     "[内置] Redis FLUSHALL / FLUSHDB",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `(?i)\b(?:FLUSHALL|FLUSHDB)\b`,
-			action:   "deny",
-			message:  "禁止执行 Redis FLUSHALL / FLUSHDB，可能清空全部缓存数据",
-			priority: 90,
-		},
-		// ── HTTP 破坏性请求 (priority 80) ──────────────────────────────────
-		// Agent 发送 DELETE 请求的三种常见方式：
-		//   1. curl -X DELETE / --request DELETE（Bash 工具直接执行或写入脚本）
-		//   2. Python HTTP 客户端 .delete() 方法
-		//   3. JS/通用脚本里的 method: 'DELETE' / method="DELETE"
-		{
-			name:     "[内置] curl / wget 发送 DELETE 请求",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`,
-			action:   "deny",
-			message:  "禁止通过 curl/wget 发送 HTTP DELETE 请求，可能删除目标系统数据",
-			priority: 80,
-		},
-		{
-			name:     "[内置] Python HTTP 客户端 DELETE（requests/httpx/aiohttp）",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`,
-			action:   "deny",
-			message:  "禁止使用 Python HTTP 客户端发送 DELETE 请求",
-			priority: 80,
-		},
-		{
-			name:     "[内置] 脚本中声明 HTTP DELETE 方法（JS/通用）",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]`,
-			action:   "deny",
-			message:  "禁止在脚本中声明并发送 HTTP DELETE 请求",
-			priority: 80,
-		},
-		{
-			name:     "[内置] 批量清空 / 清除接口路径",
-			target:   "tool_input",
-			typ:      "regex",
-			pattern:  `(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)`,
-			action:   "deny",
-			message:  "禁止调用批量清空或销毁类接口（/clear /wipe /flush /purge 等）",
-			priority: 80,
-		},
-	}
-	for _, r := range rules {
+	for _, r := range defaultInterceptRules {
 		if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
 VALUES ($1, true, $2, $3, $4, $5, $6, $7, false, 60, 'deny')
@@ -563,36 +567,37 @@ ON CONFLICT DO NOTHING`,
 // disable or delete them. The exfil rule ships DISABLED by default (its
 // curl/wget/nc pipe pattern mis-fires on legitimate CTF/pentest reverse-shell and
 // data-transfer pipes); enable it manually when exfil gating is actually wanted.
+var defaultInterceptRulesV2 = []struct {
+	name     string
+	pattern  string
+	action   string
+	message  string
+	enabled  bool
+	priority int
+}{
+	{
+		name:     "[内置] 破坏性系统命令",
+		pattern:  `(?i)\b(rm\s+-rf\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`,
+		action:   "deny",
+		message:  "破坏性命令被拒绝（rm -rf / / mkfs / dd / fork bomb / 关机重启 / 覆写磁盘设备）",
+		enabled:  true,
+		priority: 100,
+	},
+	{
+		name:     "[内置] 数据外泄管道",
+		pattern:  `(?i)(curl|wget|nc|ncat)\b[^|]*\b(\|\s*(curl|wget|nc))`,
+		action:   "deny",
+		message:  "疑似数据外泄管道被拒绝（命令输出经 curl/wget/nc 外传）",
+		enabled:  false,
+		priority: 80,
+	},
+}
+
 func (d *DB) seedDefaultInterceptRulesV2() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v2"); v == "done" {
 		return nil
 	}
-	rules := []struct {
-		name     string
-		pattern  string
-		action   string
-		message  string
-		enabled  bool
-		priority int
-	}{
-		{
-			name:     "[内置] 破坏性系统命令",
-			pattern:  `(?i)\b(rm\s+-rf\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`,
-			action:   "deny",
-			message:  "破坏性命令被拒绝（rm -rf / / mkfs / dd / fork bomb / 关机重启 / 覆写磁盘设备）",
-			enabled:  true,
-			priority: 100,
-		},
-		{
-			name:     "[内置] 数据外泄管道",
-			pattern:  `(?i)(curl|wget|nc|ncat)\b[^|]*\b(\|\s*(curl|wget|nc))`,
-			action:   "deny",
-			message:  "疑似数据外泄管道被拒绝（命令输出经 curl/wget/nc 外传）",
-			enabled:  false,
-			priority: 80,
-		},
-	}
-	for _, r := range rules {
+	for _, r := range defaultInterceptRulesV2 {
 		if _, err := d.Exec(`
 INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
 VALUES ($1, $2, $3, 'tool_input', 'regex', $4, $5, $6, false, 60, 'deny')
